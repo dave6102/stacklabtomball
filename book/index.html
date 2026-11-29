@@ -168,10 +168,10 @@ dl.kv dt { color: var(--muted); font-size: 13px } dl.kv dd { margin: 0; font-wei
 /* ===================== helpers ===================== */
 const COURT_NAME = { 1: 'East Court', 2: 'West Court' };
 const RES = [
-  { id: 'C1N', name: 'East Court Half 1', court: 1, side: 'Half 1', h: 1 },
-  { id: 'C1S', name: 'East Court Half 2', court: 1, side: 'Half 2', h: 2 },
-  { id: 'C2N', name: 'West Court Half 1', court: 2, side: 'Half 1', h: 1 },
-  { id: 'C2S', name: 'West Court Half 2', court: 2, side: 'Half 2', h: 2 },
+  { id: 'C1N', name: 'East-North', court: 1, side: 'North' },
+  { id: 'C1S', name: 'East-South', court: 1, side: 'South' },
+  { id: 'C2N', name: 'West-North', court: 2, side: 'North' },
+  { id: 'C2S', name: 'West-South', court: 2, side: 'South' },
 ];
 const ALL = RES.map(r => r.id);
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -201,7 +201,7 @@ function resLabel(ids) {
   const s = new Set(ids); if (s.size === 4) return 'Entire gym';
   const parts = [];
   for (const c of [1, 2]) { const n = s.has(`C${c}N`), so = s.has(`C${c}S`);
-    if (n && so) parts.push(`${COURT_NAME[c]} (full)`); else if (n) parts.push(`${COURT_NAME[c]} Half 1`); else if (so) parts.push(`${COURT_NAME[c]} Half 2`); }
+    if (n && so) parts.push(`${COURT_NAME[c]} (full)`); else if (n) parts.push(RES[resIdx(`C${c}N`)].name + ' half'); else if (so) parts.push(RES[resIdx(`C${c}S`)].name + ' half'); }
   return parts.join(' + ');
 }
 function thanksgiving(y) { const first = new Date(y, 10, 1).getDay(); return ds(new Date(y, 10, 1 + ((4 - first + 7) % 7) + 21)); }
@@ -444,7 +444,7 @@ function units(resources) {
   const u = [];
   for (const c of [1, 2]) { const n = s.has(`C${c}N`), so = s.has(`C${c}S`);
     if (n && so) u.push({ type: 'full', label: `${COURT_NAME[c]} full` });
-    else if (n || so) { const id = `C${c}${n ? 'N' : 'S'}`; u.push({ type: 'half', res: id, label: RES[resIdx(id)].name }); } }
+    else if (n || so) { const id = `C${c}${n ? 'N' : 'S'}`; u.push({ type: 'half', res: id, label: RES[resIdx(id)].name + ' half' }); } }
   return u;
 }
 function quote(date, resources, start, end) {
@@ -633,7 +633,7 @@ function timeSel(p, from = 0, to = 1440) {
   return `<select ${bind(p, true)} data-num>${o}</select>`;
 }
 const dateInp = (p, rr = true) => `<input type="date" ${bind(p, rr)} value="${esc(getPath(p))}">`;
-const resTog = (p) => { const v = getPath(p) || []; return `<div class="restog">${RES.map(r => `<button type="button" data-act="togArr" data-path="${p}" data-val="${r.id}" ${pressed(v.includes(r.id))}>${COURT_NAME[r.court][0]}${r.h}</button>`).join('')}
+const resTog = (p) => { const v = getPath(p) || []; return `<div class="restog">${RES.map(r => `<button type="button" data-act="togArr" data-path="${p}" data-val="${r.id}" ${pressed(v.includes(r.id))}>${COURT_NAME[r.court][0]}${r.side[0]}</button>`).join('')}
   <button type="button" class="btn sm" data-act="setArr" data-path="${p}" data-val="${ALL.join(',')}">Entire gym</button></div>`; };
 const dayTog = (p) => { const v = getPath(p) || []; return `<div class="daytog">${DAYS.map((d, i) => `<button type="button" data-act="togArr" data-num data-path="${p}" data-val="${i}" ${pressed(v.includes(i))}>${d}</button>`).join('')}</div>`; };
 function askBtn(key, label, act, data = '', cls = 'btn danger') {
@@ -773,7 +773,7 @@ function custBook() {
     <div class="row"><button class="btn primary" data-act="seriesDone" data-val="account">My account</button><button class="btn" data-act="seriesDone" data-val="book">Book something else</button></div></section>`;
   let html = `<section class="card stack"><h2>Book a court</h2>
     <div><div class="lab">1 · Space</div><div class="seg">${modeBtn('half', 'Half court')}${modeBtn('full', 'Full court')}${modeBtn('gym', 'Entire gym')}${modeBtn('custom', 'Choose halves')}</div>
-    ${c.mode === 'custom' ? `<p class="small muted">Tap the halves you want. Pick any combination.</p><div class="courts">${[1, 2].map(n => `<div><div class="lab" style="text-align:center">${COURT_NAME[n]}</div><div class="court">${['N', 'S'].map(s => { const id = `C${n}${s}`; return `<button data-act="cpick" data-val="${id}" ${pressed(c.custom.includes(id))}>${s === 'N' ? 'Half 1' : 'Half 2'}</button>`; }).join('')}</div></div>`).join('')}</div>`
+    ${c.mode === 'custom' ? `<p class="small muted">Tap the halves you want. Pick any combination.</p><div class="courts">${[1, 2].map(n => `<div><div class="lab" style="text-align:center">${COURT_NAME[n]}</div><div class="court">${['N', 'S'].map(s => { const id = `C${n}${s}`; return `<button data-act="cpick" data-val="${id}" ${pressed(c.custom.includes(id))}>${COURT_NAME[n].split(' ')[0]}-${s === 'N' ? 'North' : 'South'}</button>`; }).join('')}</div></div>`).join('')}</div>`
       : `<p class="small muted">${c.mode === 'half' ? 'Any open half court. We assign the half when you book.' : c.mode === 'full' ? 'East Court or West Court, whichever is open.' : 'Both courts, all four halves.'}</p>`}</div>
     <div><div class="lab">2 · Day</div><div class="dates">${days.map(d => `<button data-act="cdate" data-val="${d}" ${pressed(d === c.date)}>${fmtD(d, { weekday: 'short' })}<b>${parse(d).getDate()}</b>${fmtD(d, { month: 'short' })}</button>`).join('')}</div>
       <label class="small muted">Later date: ${dateInp('UI.cs.date')}</label></div>
@@ -838,10 +838,10 @@ function custAvail() {
     for (const [x, y] of runs(it.resources)) g += `<div class="item k-${it.kind}" style="grid-row:${Math.floor(rs) + 1}/${Math.ceil(re) + 1};grid-column:${x + 2}/${y + 3}"><b>${esc(label)}</b><span>${fmtTs(it.start)}–${fmtTs(it.end)}</span></div>`;
   }
   return `<section class="stack"><h2>Gym availability</h2>
-    <p class="muted" style="margin:0">Open ${fmtT(h[0])} – ${fmtT(h[1])}. White space is free. Each court has two halves.</p>
+    <p class="muted" style="margin:0">Open ${fmtT(h[0])} – ${fmtT(h[1])}. White space is free. Each court has a north and a south half.</p>
     ${nav}
     <div class="legend"><span><i style="background:var(--surface);border:1px solid var(--line)"></i>Free</span><span><i style="background:var(--res)"></i>Booked</span><span><i style="background:var(--cls)"></i>Class</span><span><i style="background:var(--blk)"></i>Unavailable</span></div>
-    <div class="card" style="padding:0;overflow:hidden"><div class="calhead"><div></div>${RES.map(r => `<div>${COURT_NAME[r.court]}<small>${r.side}</small></div>`).join('')}</div>
+    <div class="card" style="padding:0;overflow:hidden"><div class="calhead"><div></div>${RES.map(r => `<div>${r.name}<small>${r.side} half</small></div>`).join('')}</div>
       <div class="cal pub" id="pcal" style="grid-template-rows:repeat(${n}, 26px)">${g}</div></div>
     ${cta}</section>`;
 }
@@ -995,7 +995,7 @@ function ownerCalendar() {
     <div class="week">${week}</div>
     <p class="small muted" style="margin:0">Tap a free cell, then tap a second cell to stretch the selection across times and courts (or drag with a mouse). Tap any booking, class or block to change it.</p>
     <div class="legend"><span><i style="background:var(--res)"></i>Rental</span><span><i style="background:var(--cls)"></i>Class</span><span><i style="background:var(--blk)"></i>Blocked</span><span><i style="background:var(--closed);border:1px solid var(--line)"></i>Outside open hours${h ? ` (open ${fmtT(h[0])}–${fmtT(h[1])})` : ' (closed today)'}</span></div>
-    <div class="card" style="padding:0;overflow:hidden"><div class="calhead"><div></div>${RES.map(r => `<div>${COURT_NAME[r.court]}<small>${r.side}</small></div>`).join('')}</div>
+    <div class="card" style="padding:0;overflow:hidden"><div class="calhead"><div></div>${RES.map(r => `<div>${r.name}<small>${r.side} half</small></div>`).join('')}</div>
       <div class="cal" id="cal">${g}</div></div></div>`;
 }
 function itemPanel(p) {
