@@ -841,7 +841,7 @@ function custAvail() {
     <p class="muted" style="margin:0">Open ${fmtT(h[0])} – ${fmtT(h[1])}. White space is free. Each court has a north and a south half.</p>
     ${nav}
     <div class="legend"><span><i style="background:var(--surface);border:1px solid var(--line)"></i>Free</span><span><i style="background:var(--res)"></i>Booked</span><span><i style="background:var(--cls)"></i>Class</span><span><i style="background:var(--blk)"></i>Unavailable</span></div>
-    <div class="card" style="padding:0;overflow:hidden"><div class="calhead"><div></div>${RES.map(r => `<div>${r.name}<small>${r.side} half</small></div>`).join('')}</div>
+    <div class="card" style="padding:0;overflow:hidden"><div class="calhead"><div></div>${RES.map(r => `<div>${r.name}</div>`).join('')}</div>
       <div class="cal pub" id="pcal" style="grid-template-rows:repeat(${n}, 26px)">${g}</div></div>
     ${cta}</section>`;
 }
@@ -995,7 +995,7 @@ function ownerCalendar() {
     <div class="week">${week}</div>
     <p class="small muted" style="margin:0">Tap a free cell, then tap a second cell to stretch the selection across times and courts (or drag with a mouse). Tap any booking, class or block to change it.</p>
     <div class="legend"><span><i style="background:var(--res)"></i>Rental</span><span><i style="background:var(--cls)"></i>Class</span><span><i style="background:var(--blk)"></i>Blocked</span><span><i style="background:var(--closed);border:1px solid var(--line)"></i>Outside open hours${h ? ` (open ${fmtT(h[0])}–${fmtT(h[1])})` : ' (closed today)'}</span></div>
-    <div class="card" style="padding:0;overflow:hidden"><div class="calhead"><div></div>${RES.map(r => `<div>${r.name}<small>${r.side} half</small></div>`).join('')}</div>
+    <div class="card" style="padding:0;overflow:hidden"><div class="calhead"><div></div>${RES.map(r => `<div>${r.name}</div>`).join('')}</div>
       <div class="cal" id="cal">${g}</div></div></div>`;
 }
 function itemPanel(p) {
