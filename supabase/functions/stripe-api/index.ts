@@ -3,7 +3,7 @@
 // Every amount is read from the database, never from the browser.
 //
 // POST { action, ... } with the signed-in user's Supabase JWT:
-//   checkout          { items?: [{kind,id}] }  one-time payment for bookings, classes, day passes
+//   checkout          { items?: [{kind,id}] }  one-time payment for bookings, classes, day passes, trainer packages
 //   membership        { id }                   monthly subscription (Stripe Billing) for a membership
 //   portal            {}                       Stripe customer portal: card on file, receipts, cancel
 //   invoice           { kind, id }             owner only: email a Stripe invoice for an amount due
@@ -33,8 +33,8 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
 class Oops extends Error { constructor(msg: string, public status = 400) { super(msg); } }
 
-const TABLE: Record<string, string> = { res: "reservations", reg: "regs", mem: "members", drop: "dropins" };
-const TYPE: Record<string, string> = { res: "rental", reg: "class", mem: "membership", drop: "dropin" };
+const TABLE: Record<string, string> = { res: "reservations", reg: "regs", mem: "members", drop: "dropins", pkg: "packages" };
+const TYPE: Record<string, string> = { res: "rental", reg: "class", mem: "membership", drop: "dropin", pkg: "trainer" };
 const cents = (n: number) => Math.round(n * 100);
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -61,6 +61,10 @@ async function loadItem(kind: string, id: string): Promise<Item> {
     amount = r2(d.owed ?? 0);
     label = "Gym-access membership";
     email = d.email ?? ""; name = d.name ?? "";
+  } else if (kind === "pkg") {
+    amount = d.status === "cancelled" ? 0 : r2(d.due ?? 0);
+    label = `StackLab in-house trainer package (${d.hours ?? 12} hours of half court)`;
+    email = d.email ?? ""; name = d.name ?? "";
   } else {
     amount = r2(d.due ?? 0);
     label = `Gym-access day pass – ${d.date}`;
@@ -84,7 +88,7 @@ const encodeItems = (items: Item[]) => items.map((i) => `${i.kind}:${i.id}:${i.a
 
 async function myDues(user: any): Promise<Item[]> {
   const out: Item[] = [];
-  for (const kind of ["res", "reg", "drop"]) {
+  for (const kind of ["res", "reg", "drop", "pkg"]) {
     const { data, error } = await admin.from(TABLE[kind]).select("id").eq("user_id", user.id);
     if (error) throw error;
     for (const r of data ?? []) {

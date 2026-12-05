@@ -1,6 +1,6 @@
 // StackLab Tomball -- Stripe webhook. Stripe calls this when money moves; it
 // records the payment once (apply_stripe_payment is idempotent on the txn id)
-// and marks the booking, class, day pass or membership paid.
+// and marks the booking, class, day pass, trainer package or membership paid.
 
 import Stripe from "npm:stripe@17.7.0";
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
@@ -14,8 +14,8 @@ const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE
 });
 const crypto = Stripe.createSubtleCryptoProvider();
 
-const TYPE: Record<string, string> = { res: "rental", reg: "class", mem: "membership", drop: "dropin" };
-const LABEL: Record<string, string> = { res: "Court rental", reg: "Class", mem: "Gym-access membership", drop: "Gym-access day pass" };
+const TYPE: Record<string, string> = { res: "rental", reg: "class", mem: "membership", drop: "dropin", pkg: "trainer" };
+const LABEL: Record<string, string> = { res: "Court rental", reg: "Class", mem: "Gym-access membership", drop: "Gym-access day pass", pkg: "Trainer package" };
 const chicagoDate = (ts: number) => new Date(ts * 1000).toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
 
 function parseItems(s?: string | null) {

@@ -267,8 +267,8 @@ const LIVE = !!SB.url;
 const DB = LIVE && window.supabase ? window.supabase.createClient(SB.url, SB.key) : null;
 const KEY = 'stacklab-demo-v1', SKEY = 'stacklab-session-v1';
 let S;
-const COLS = [['users', 'profiles'], ['apps', 'apps'], ['classes', 'classes'], ['blocks', 'blocks'], ['reservations', 'reservations'], ['regs', 'regs'], ['members', 'members'], ['dropins', 'dropins'], ['txns', 'txns'], ['outbox', 'outbox']];
-const SETTING_KEYS = ['hours', 'dropIn', 'membership', 'adj', 'rules'];
+const COLS = [['users', 'profiles'], ['apps', 'apps'], ['classes', 'classes'], ['blocks', 'blocks'], ['reservations', 'reservations'], ['regs', 'regs'], ['members', 'members'], ['dropins', 'dropins'], ['txns', 'txns'], ['outbox', 'outbox'], ['packages', 'packages']];
+const SETTING_KEYS = ['hours', 'dropIn', 'membership', 'adj', 'rules', 'trainerPkg', 'trainerHours'];
 let SNAP = null, flushQ = Promise.resolve(), READY = !LIVE, saveT = 0;
 const settingsOf = s => Object.fromEntries(SETTING_KEYS.map(k => [k, s[k]]));
 const rowOwner = (k, r) => k === 'users' ? r.id : (r.userId || null);
@@ -276,7 +276,7 @@ function defaultSettings() {
   const t = TODAY(), y = +t.slice(0, 4); let tg = thanksgiving(y); if (tg < t) tg = thanksgiving(y + 1);
   return {
     hours: { 0: [480, 1260], 1: [360, 1380], 2: [360, 1380], 3: [360, 1380], 4: [360, 1380], 5: [360, 1380], 6: [420, 1380] },
-    dropIn: 20, membership: 50, adj: { C1N: 0, C1S: 0, C2N: 0, C2S: 0 },
+    dropIn: 20, membership: 50, trainerPkg: 250, trainerHours: 12, adj: { C1N: 0, C1S: 0, C2N: 0, C2S: 0 },
     rules: [
       { id: 'r1', name: 'Standard', days: [0, 1, 2, 3, 4, 5, 6], start: 0, end: 1440, from: '', to: '', half: 40, full: 70, gym: 130 },
       { id: 'r2', name: 'Early bird', days: [1, 2, 3, 4, 5], start: 0, end: 540, from: '', to: '', half: 30, full: 55, gym: 100 },
@@ -284,7 +284,7 @@ function defaultSettings() {
       { id: 'r4', name: 'Weekend daytime peak', days: [0, 6], start: 540, end: 1080, from: '', to: '', half: 50, full: 90, gym: 165 },
       { id: 'r5', name: 'Thanksgiving Day', days: [0, 1, 2, 3, 4, 5, 6], start: 0, end: 1440, from: tg, to: tg, half: 35, full: 60, gym: 110 }] };
 }
-const blankState = () => ({ v: 2, seq: 0, users: [], apps: [], reservations: [], blocks: [], classes: [], regs: [], members: [], dropins: [], txns: [], outbox: [], ...defaultSettings() });
+const blankState = () => ({ v: 2, seq: 0, users: [], apps: [], reservations: [], blocks: [], classes: [], regs: [], members: [], dropins: [], txns: [], outbox: [], packages: [], _trainers: [], ...defaultSettings() });
 async function fetchAll(t) {
   let out = [];
   for (let i = 0; ; i += 1000) {
@@ -316,6 +316,8 @@ async function loadRemote() {
     if (c.error) throw c.error;
     s._counts = Object.fromEntries(c.data.map(x => [x.class_id, x.n]));
   }
+  const tl = await DB.rpc('trainer_list');
+  s._trainers = tl.error ? [] : tl.data.map(x => ({ id: x.id, name: x.name }));
   S = s; snapshot();
   if (owner && !st.data) { const { error } = await DB.from('settings').upsert({ id: 'main', data: settingsOf(S) }); if (error) throw error; }
 }
@@ -355,7 +357,8 @@ async function flush() {
 function friendly(e) {
   const m = (e && (e.message || e.error_description)) || String(e), k = m.split(':')[0];
   const known = { slot_taken: 'Someone just booked that time. Pick another start time.', class_full: 'This class just filled up.', class_closed: 'This class is not open for sign-ups.',
-    not_approved: 'Your account is not approved for court rentals yet.', past: 'That day has already passed.', not_found: 'That booking was not found.', not_allowed: 'Only the owner can do that.' };
+    not_approved: 'Your account is not approved for court rentals yet.', past: 'That day has already passed.',
+    not_trainer: 'Your account is not an approved StackLab trainer yet.', no_hours: 'You do not have enough trainer hours left for that booking.', pkg_half: 'Trainer hours book one half court at a time.', bad_time: 'Pick a length in 30-minute steps.', not_found: 'That booking was not found.', not_allowed: 'Only the owner can do that.' };
   if (known[k]) return known[k];
   if (k === 'too_late') return m.slice(m.indexOf(':') + 1).trim();
   return `Could not save. Check your internet connection and try again. (${m})`;
@@ -412,10 +415,10 @@ async function startLive() {
 }
 function migrate() {
   if (S.v === 2) return;
-  S.users = S.users || []; S.apps = S.apps || []; S.v = 2; seedAccounts();
+  S.users = S.users || []; S.apps = S.apps || []; S.packages = S.packages || []; S.v = 2; seedAccounts();
 }
 function load() {
-  try { const raw = localStorage.getItem(KEY); if (raw) { const v = JSON.parse(raw); if (v && (v.v === 1 || v.v === 2)) { S = v; migrate(); save(); return; } } } catch (e) {}
+  try { const raw = localStorage.getItem(KEY); if (raw) { const v = JSON.parse(raw); if (v && (v.v === 1 || v.v === 2)) { S = v; S.packages = S.packages || []; S.trainerPkg = S.trainerPkg ?? 250; S.trainerHours = S.trainerHours ?? 12; migrate(); save(); return; } } } catch (e) {}
   seed();
 }
 /* sessions: { kind: 'owner' } or { kind: 'customer', userId } */
@@ -425,7 +428,19 @@ function saveSession() { if (LIVE) return; try { SESSION ? localStorage.setItem(
 const isOwner = () => !!SESSION && SESSION.kind === 'owner';
 const me = () => SESSION && SESSION.kind === 'customer' ? S.users.find(u => u.id === SESSION.userId) || null : null;
 const userByLogin = s => { s = (s || '').trim().toLowerCase(); return S.users.find(u => u.username.toLowerCase() === s || u.email.toLowerCase() === s); };
-const appOf = u => S.apps.filter(a => a.userId === u.id && a.type !== 'series').sort((a, b) => b.at.localeCompare(a.at))[0] || null;
+const appOf = u => S.apps.filter(a => a.userId === u.id && !a.type).sort((a, b) => b.at.localeCompare(a.at))[0] || null;
+/* trainers: profile.trainer is none | pending | approved | declined; a paid package adds its hours */
+const isTrainer = u => !!u && u.trainer === 'approved';
+const trainerAppOf = u => S.apps.filter(a => a.userId === u.id && a.type === 'trainer').sort((a, b) => b.at.localeCompare(a.at))[0] || null;
+const pkgPaid = p => p.status !== 'cancelled' && (p.paid || 0) >= (p.price || 0);
+const pkgsOf = u => S.packages.filter(p => p.userId === u.id || (p.email || '').toLowerCase() === u.email.toLowerCase());
+const pkgUsedBy = u => S.reservations.filter(r => r.usePkg && r.status === 'confirmed' && (r.userId === u.id || r.customer.email.toLowerCase() === u.email.toLowerCase()));
+function trainerMinLeft(u) {
+  const have = pkgsOf(u).filter(pkgPaid).reduce((a, p) => a + Math.round((p.hours || 0) * 60), 0);
+  return have - pkgUsedBy(u).reduce((a, r) => a + r.end - r.start, 0);
+}
+const hrsTxt = m => m > 0 ? fmtDur(m) : '0 hr';
+const trainersList = () => LIVE ? (S._trainers || []) : S.users.filter(isTrainer).map(u => ({ id: u.id, name: u.name }));
 
 /* ===================== pricing ===================== */
 function ruleFor(date, m) {
@@ -462,7 +477,7 @@ function quote(date, resources, start, end) {
   return { total: r2(total), lines: ls, missing };
 }
 function linesHTML(lines, total, extra = '') {
-  return `<div class="lines">${lines.map(l => `<div><span>${esc(l.label)} · ${esc(l.rule)}<br><span class="muted small">${l.hours} hr × ${money(l.rate)}/hr</span></span><span class="num">${money(l.amount)}</span></div>`).join('')}
+  return `<div class="lines">${lines.map(l => `<div><span>${esc(l.label)} · ${esc(l.rule)}<br><span class="muted small">${l.sub != null ? esc(l.sub) : `${l.hours} hr × ${money(l.rate)}/hr`}</span></span><span class="num">${money(l.amount)}</span></div>`).join('')}
     ${extra}<div class="tot"><span>Total</span><span class="num">${money(total)}</span></div></div>`;
 }
 
@@ -508,6 +523,7 @@ function refundTxn(t, amt, why) {
   S.txns.push({ id: uid('t'), at: nowISO(), type: 'refund', desc: `Refund: ${t.desc}${why ? ' (' + why + ')' : ''}`, amount: -amt, method: t.method, ref: t.ref, refundOf: t.id });
   if (t.ref && t.ref.kind === 'res') { const r = S.reservations.find(x => x.id === t.ref.id); if (r) r.paid = r2(r.paid - amt); }
   if (t.ref && t.ref.kind === 'reg') { const g = S.regs.find(x => x.id === t.ref.id); if (g) g.paid = r2((g.paid || 0) - amt); }
+  if (t.ref && t.ref.kind === 'pkg') { const k = S.packages.find(x => x.id === t.ref.id); if (k) k.paid = r2((k.paid || 0) - amt); }
   return amt;
 }
 function refundRef(kind, id, amt, why) {
@@ -539,7 +555,7 @@ function seed() {
       { id: 'r4', name: 'Weekend daytime peak', days: [0, 6], start: 540, end: 1080, from: '', to: '', half: 50, full: 90, gym: 165 },
       { id: 'r5', name: 'Thanksgiving Day', days: [0, 1, 2, 3, 4, 5, 6], start: 0, end: 1440, from: tg, to: tg, half: 35, full: 60, gym: 110 },
     ],
-    reservations: [], blocks: [], classes: [], regs: [], members: [], dropins: [], txns: [], outbox: [] };
+    reservations: [], blocks: [], classes: [], regs: [], members: [], dropins: [], txns: [], outbox: [], packages: [], trainerPkg: 250, trainerHours: 12 };
 
   S.blocks.push({ id: uid('b'), resources: ['C2N', 'C2S'], start: 1140, end: 1320, reason: 'Tomball Rec League', repeat: { days: [3], from: t, until: '' }, except: [] });
   S.blocks.push({ id: uid('b'), date: addDays(t, 2), resources: ['C1S'], start: 360, end: 600, reason: 'Floor maintenance' });
@@ -610,7 +626,7 @@ const UI = {
   auth: null, ap: null, olog: { user: '', pw: '', err: '' },
   av: { date: '' }, cs: { mode: 'full', custom: ['C1N'], date: '', dur: 60, start: null, rep: false, weeks: 8, name: '', email: '', phone: '', card: '4242 4242 4242 4242', err: '', done: null },
   cl: { open: null, name: '', email: '', phone: '', err: '', done: null },
-  og: { which: null, name: '', email: '', date: '', err: '', done: null },
+  og: { which: null, name: '', email: '', date: '', trainer: '', err: '', done: null },
   my: { email: '' },
   oc: { date: '', sel: null, extending: false },
   panel: null, rf: { filter: 'upcoming', q: '' }, oclass: null, confirm: null, flash: '', pwc: { cur: '', n1: '', n2: '', err: '', ok: '' }, paym: 'online',
@@ -618,7 +634,8 @@ const UI = {
 const blankAuth = () => ({ id: '', pw: '', pw2: '', name: '', email: '', phone: '', user: '', agree: false, err: '' });
 const blankPwc = () => ({ cur: '', n1: '', n2: '', err: '', ok: '' });
 const blankApp = () => ({ use: 'Team practice', org: '', size: '', when: '', notes: '', rules: false, err: '' });
-UI.auth = blankAuth(); UI.ap = blankApp();
+const blankTa = () => ({ org: '', who: '', exp: '', notes: '', rules: false, err: '' });
+UI.auth = blankAuth(); UI.ap = blankApp(); UI.ta = blankTa();
 const ROOT = { get S() { return S; }, UI };
 function setPath(p, v) { const k = p.split('.'); let o = ROOT; for (let i = 0; i < k.length - 1; i++) o = o[k[i]]; o[k[k.length - 1]] = v; }
 function getPath(p) { return p.split('.').reduce((o, k) => (o == null ? o : o[k]), ROOT); }
@@ -732,18 +749,50 @@ function custApply(u) {
     ${f.err ? `<div class="err">${esc(f.err)}</div>` : ''}
     <div><button class="btn primary" data-act="doApply">Submit application</button></div></section>`;
 }
+function custTrainer() {
+  const u = me();
+  if (!u) return needLogin('apply to be a StackLab trainer', 'trainer');
+  const a = trainerAppOf(u), f = UI.ta;
+  if (isTrainer(u)) return trainerCard(u, true);
+  if (u.trainer === 'pending') return `<section class="card stack narrow"><h2>Trainer application received</h2>
+    <p style="margin:0">Thanks, ${esc(u.name.split(' ')[0])}. The owners review trainer applications and will email ${esc(u.email)} when you're approved. Then you can buy trainer hours and book half-court time.</p>
+    ${a ? `<dl class="kv"><dt>Submitted</dt><dd>${fmtD(a.at.slice(0, 10))}</dd><dt>Status</dt><dd><span class="pill warn">Waiting for approval</span></dd></dl>` : ''}
+    <div class="row"><button class="btn" data-act="tab" data-val="opengym">Back to gym access</button></div></section>`;
+  return `<section class="card stack narrow"><h2>Apply to be a StackLab in-house trainer</h2>
+    ${a && a.status === 'declined' ? `<div class="notice">Your last application was not approved${a.ownerNote ? ': “' + esc(a.ownerNote) + '”' : ''}. You can apply again below.</div>` : ''}
+    <p style="margin:0">In-house trainers train their own clients at StackLab. Once the owners approve you, buy a package of <b>${S.trainerHours} hours of half-court time for ${money(S.trainerPkg)}</b> and book your sessions online. Members can also pick you as their trainer.</p>
+    <div class="stack" style="gap:10px">
+      ${txt('UI.ta.org', 'Training business name (if any)')}
+      ${txt('UI.ta.who', 'Who do you train?', 'text', 'e.g. middle school guards, ages 10–14')}
+      <label class="field"><span>Experience and certifications</span><textarea ${bind('UI.ta.exp')}>${esc(f.exp)}</textarea></label>
+      <label class="field"><span>Anything else the owners should know?</span><textarea ${bind('UI.ta.notes')}>${esc(f.notes)}</textarea></label>
+      <label class="check"><input type="checkbox" ${bind('UI.ta.rules')} ${f.rules ? 'checked' : ''}> I agree to follow the gym rules, supervise my clients and pay for any damage.</label></div>
+    ${f.err ? `<div class="err">${esc(f.err)}</div>` : ''}
+    <div><button class="btn primary" data-act="doTrainerApply">Submit trainer application</button></div></section>`;
+}
+// The trainer's own card: hours left, buy a package, book.
+function trainerCard(u, page) {
+  const left = trainerMinLeft(u), unpaid = pkgsOf(u).filter(p => p.status !== 'cancelled' && (p.due || 0) > 0);
+  return `<section class="card stack${page ? ' narrow' : ''}"><h${page ? 2 : 3}>StackLab in-house trainer</h${page ? 2 : 3}>
+    <div class="stat"><b>${hrsTxt(left)}</b><span class="muted">of trainer time left</span></div>
+    ${unpaid.length ? `<div class="notice row" style="justify-content:space-between"><span>${unpaid.length === 1 ? 'A package is' : unpaid.length + ' packages are'} waiting for payment. The hours unlock when it's paid.</span><button class="btn sm primary" data-act="tab" data-val="pay">Pay now</button></div>` : ''}
+    <p style="margin:0">${money(S.trainerPkg)} buys ${S.trainerHours} hours of half-court time. Book any open half court in 30-minute steps; cancelling at least 24 hours ahead gives the hours back.</p>
+    <div class="row"><button class="btn ${left >= 30 ? '' : 'primary'}" data-act="coPkg">Buy ${S.trainerHours} hours for ${money(S.trainerPkg)}</button>${left >= 30 ? `<button class="btn primary" data-act="bookPkg">Book trainer time</button>` : ''}</div></section>`;
+}
 function custCheckout() {
   const o = UI.co, u = me();
   if (!o) return `<section class="card stack narrow"><h2>Checkout</h2><p class="muted" style="margin:0">Your cart is empty.</p><div><button class="btn" data-act="tab" data-val="classes">Browse classes</button></div></section>`;
   if (o.done) return `<section class="card done stack narrow"><h2>You're all set</h2><p style="margin:0">${esc(o.done)}</p>
-    <p class="small" style="margin:0">A confirmation was sent to ${esc(u ? u.email : '')}. ${money(o.total)} is due: pay online on the Payments page or at the front desk when you arrive.</p>
-    <div class="row"><button class="btn primary" data-act="tab" data-val="pay">Pay now</button><button class="btn" data-act="tab" data-val="account">My account</button><button class="btn" data-act="tab" data-val="${o.back}">${o.kind === 'res' ? 'Book another time' : 'Back'}</button></div></section>`;
+    <p class="small" style="margin:0">A confirmation was sent to ${esc(u ? u.email : '')}. ${o.free ? `Booked with your trainer hours; ${hrsTxt(trainerMinLeft(u))} left.` : `${money(o.total)} is due: pay online on the Payments page or at the front desk when you arrive.`}</p>
+    <div class="row">${o.free ? '' : '<button class="btn primary" data-act="tab" data-val="pay">Pay now</button>'}<button class="btn" data-act="tab" data-val="account">My account</button><button class="btn" data-act="tab" data-val="${o.back}">${o.kind === 'res' ? 'Book another time' : 'Back'}</button></div></section>`;
   const rows = o.rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('');
   return `<section class="stack narrow"><div class="row"><button class="btn sm" data-act="tab" data-val="${o.back}">← Back</button><h2 style="flex:1">Checkout</h2></div>
     <div class="card stack"><h3>${esc(o.title)}</h3><dl class="kv">${rows}</dl>${linesHTML(o.lines, o.total)}</div>
     ${o.kind === 'class' ? `<div class="card stack"><h3>Player</h3><div class="fields">${txt('UI.co.player', 'Player name')}</div><p class="small muted" style="margin:0">Registering a child? Enter their name here; we'll contact you at your account email.</p></div>` : ''}
     <div class="card stack"><h3>Your details</h3><dl class="kv"><dt>Name</dt><dd>${esc(u.name)}</dd><dt>Email</dt><dd>${esc(u.email)}</dd></dl>${txt('UI.co.phone', 'Phone', 'tel')}</div>
-    <div class="card stack"><h3>How do you want to pay?</h3>
+    ${o.free ? `<div class="card stack"><h3>Trainer hours</h3><p style="margin:0">This uses ${fmtDur(o.end - o.start)} of your trainer hours. Nothing to pay.</p>
+      ${o.err ? `<div class="err">${esc(o.err)}</div>` : ''}<div><button class="btn primary" data-act="placeOrder">Confirm booking</button></div>
+      <p class="small muted" style="margin:0">By confirming you agree to the <button class="linkbtn" data-act="tab" data-val="policies">cancellation policy</button>. Cancel at least 24 hours ahead to get the hours back.</p></div></section>` : `<div class="card stack"><h3>How do you want to pay?</h3>
       <div class="seg"><button data-act="paym" data-val="online" ${pressed(UI.paym === 'online')}>Pay online now</button><button data-act="paym" data-val="desk" ${pressed(UI.paym === 'desk')}>Pay at the front desk</button></div>
       ${UI.paym === 'online' ? (onlineReady(o.kind)
         ? `<p class="small muted" style="margin:0">After you confirm, you'll go to our secure payment page (Stripe) to pay ${money(o.total)} by card, Apple Pay or Google Pay. StackLab never sees your card number.</p>`
@@ -752,15 +801,21 @@ function custCheckout() {
       ${o.err ? `<div class="err">${esc(o.err)}</div>` : ''}
       <div><button class="btn primary" data-act="placeOrder">${UI.paym === 'online' && onlineReady(o.kind) ? `Confirm and pay ${money(o.total)}${o.kind === 'mem' ? '/month' : ''}` : `Confirm — pay ${money(o.total)}${o.kind === 'mem' ? '/month' : ''} at the desk`}</button></div>
       <p class="small muted" style="margin:0">By confirming you agree to the <button class="linkbtn" data-act="tab" data-val="policies">cancellation and refund policy</button>.</p>
-      ${o.kind === 'mem' ? `<p class="small muted" style="margin:0">Membership renews monthly. Cancel anytime; access runs to the end of the paid month.</p>` : ''}</div></section>`;
+      ${o.kind === 'mem' ? `<p class="small muted" style="margin:0">Membership renews monthly. Cancel anytime; access runs to the end of the paid month.</p>` : ''}
+      ${o.kind === 'pkg' ? `<p class="small muted" style="margin:0">Your ${S.trainerHours} hours unlock as soon as the payment goes through.</p>` : ''}</div></section>`}`;
 }
 function custBook() {
   const c = UI.cs, u = me();
   if (!u) return needLogin('rent court time', 'book');
-  if (u.access !== 'approved') return custApply(u);
+  const tr = isTrainer(u), left = tr ? trainerMinLeft(u) : 0;
+  if (u.access !== 'approved' && !tr) return custApply(u);
+  if (!tr) c.pkg = false; else if (u.access !== 'approved') c.pkg = true;
+  if (c.pkg) { c.mode = 'half'; c.rep = false; }
+  const pkgBar = tr ? `<div><div class="seg"><button data-act="cpkg" data-val="1" ${pressed(c.pkg)}>Use trainer hours (${hrsTxt(left)} left)</button>${u.access === 'approved' ? `<button data-act="cpkg" data-val="0" ${pressed(!c.pkg)}>Pay per booking</button>` : ''}</div></div>` : '';
+  if (c.pkg && left < 30) return `<section class="stack">${pkgBar}${trainerCard(u)}</section>`;
   if (!c.date || c.date < TODAY()) c.date = TODAY();
   const h = hoursOf(c.date);
-  const maxDur = h ? h[1] - h[0] : 0;
+  const maxDur = h ? Math.min(h[1] - h[0], c.pkg ? left - left % 30 : 1e9) : 0;
   if (c.dur > maxDur && maxDur) c.dur = maxDur;
   const opts = startOptions(c.date, c.dur);
   if (c.start != null && !opts.find(o => o.m === c.start && o.set)) c.start = null;
@@ -771,9 +826,9 @@ function custBook() {
   if (sent) return `<section class="card done stack narrow"><h2>Request sent</h2><p style="margin:0">${esc(seriesLabel(sent))}</p>
     <p class="small" style="margin:0">The owner reviews weekly bookings and you'll see the result under My account. Nothing is booked until it's approved.</p>
     <div class="row"><button class="btn primary" data-act="seriesDone" data-val="account">My account</button><button class="btn" data-act="seriesDone" data-val="book">Book something else</button></div></section>`;
-  let html = `<section class="card stack"><h2>Book a court</h2>
-    <div><div class="lab">1 · Space</div><div class="seg">${modeBtn('half', 'Half court')}${modeBtn('full', 'Full court')}${modeBtn('gym', 'Entire gym')}${modeBtn('custom', 'Choose halves')}</div>
-    ${c.mode === 'custom' ? `<p class="small muted">Tap the halves you want. Pick any combination.</p><div class="courts">${[1, 2].map(n => `<div><div class="lab" style="text-align:center">${COURT_NAME[n]}</div><div class="court">${['N', 'S'].map(s => { const id = `C${n}${s}`; return `<button data-act="cpick" data-val="${id}" ${pressed(c.custom.includes(id))}>${COURT_NAME[n].split(' ')[0]}-${s === 'N' ? 'North' : 'South'}</button>`; }).join('')}</div></div>`).join('')}</div>`
+  let html = `<section class="card stack"><h2>Book a court</h2>${pkgBar}
+    <div><div class="lab">1 · Space</div>${c.pkg ? `<p class="small muted" style="margin:0">Trainer hours book one half court. We assign any open half when you book.</p>` : `<div class="seg">${modeBtn('half', 'Half court')}${modeBtn('full', 'Full court')}${modeBtn('gym', 'Entire gym')}${modeBtn('custom', 'Choose halves')}</div>`}
+    ${c.pkg ? '' : c.mode === 'custom' ? `<p class="small muted">Tap the halves you want. Pick any combination.</p><div class="courts">${[1, 2].map(n => `<div><div class="lab" style="text-align:center">${COURT_NAME[n]}</div><div class="court">${['N', 'S'].map(s => { const id = `C${n}${s}`; return `<button data-act="cpick" data-val="${id}" ${pressed(c.custom.includes(id))}>${COURT_NAME[n].split(' ')[0]}-${s === 'N' ? 'North' : 'South'}</button>`; }).join('')}</div></div>`).join('')}</div>`
       : `<p class="small muted">${c.mode === 'half' ? 'Any open half court. We assign the half when you book.' : c.mode === 'full' ? 'East Court or West Court, whichever is open.' : 'Both courts, all four halves.'}</p>`}</div>
     <div><div class="lab">2 · Day</div><div class="dates">${days.map(d => `<button data-act="cdate" data-val="${d}" ${pressed(d === c.date)}>${fmtD(d, { weekday: 'short' })}<b>${parse(d).getDate()}</b>${fmtD(d, { month: 'short' })}</button>`).join('')}</div>
       <label class="small muted">Later date: ${dateInp('UI.cs.date')}</label></div>
@@ -783,13 +838,15 @@ function custBook() {
   else if (!candidates().length) html += `<p class="muted">Choose at least one half court above.</p>`;
   else if (!opts.length) html += `<p class="muted">No start times left on this day. Try another day.</p>`;
   else html += `<div class="times">${opts.map(o => { const q = o.set ? quote(c.date, o.set, o.m, o.m + c.dur) : null;
-      return `<button data-act="cstart" data-val="${o.m}" ${pressed(o.m === c.start)} ${o.set ? '' : 'disabled aria-disabled="true"'}>${fmtT(o.m)}<small>${o.set ? money(q.total) : 'Taken'}</small></button>`; }).join('')}</div>`;
+      return `<button data-act="cstart" data-val="${o.m}" ${pressed(o.m === c.start)} ${o.set ? '' : 'disabled aria-disabled="true"'}>${fmtT(o.m)}<small>${o.set ? (c.pkg ? fmtDur(c.dur) : money(q.total)) : 'Taken'}</small></button>`; }).join('')}</div>`;
   html += `</div>`;
   if (c.start != null) {
     const set = opts.find(o => o.m === c.start).set; const q = quote(c.date, set, c.start, c.start + c.dur);
     html += `<div class="card stack" style="background:var(--bg)"><h3>Your selection</h3>
       <dl class="kv"><dt>Space</dt><dd>${resLabel(set)}</dd><dt>Date</dt><dd>${fmtD(c.date, { weekday: 'long', month: 'long', day: 'numeric' })}</dd><dt>Time</dt><dd>${fmtT(c.start)} – ${fmtT(c.start + c.dur)}</dd></dl>
-      ${linesHTML(q.lines, q.total)}
+      ${c.pkg ? `${linesHTML([{ label: resLabel(set), rule: 'Trainer package', sub: `${fmtDur(c.dur)} of your trainer hours`, amount: 0 }], 0)}
+        <p class="small muted" style="margin:0">${hrsTxt(left - c.dur)} of trainer time left after this booking.</p>
+        <div><button class="btn primary" data-act="coBook">Continue</button></div></div>` : `${linesHTML(q.lines, q.total)}
       <div><div class="lab">How often</div><div class="seg"><button data-act="crep" data-val="0" ${pressed(!c.rep)}>Just this once</button><button data-act="crep" data-val="1" ${pressed(c.rep)}>Repeat weekly</button></div></div>
       ${c.rep ? (() => { const plan = seriesPlan({ date: c.date, weeks: c.weeks, start: c.start, dur: c.dur, mode: c.mode, custom: c.custom });
         let wk = ''; for (let n = 2; n <= 26; n++) wk += `<option value="${n}"${n === c.weeks ? ' selected' : ''}>${n} weeks</option>`;
@@ -798,7 +855,7 @@ function custBook() {
         <p class="small muted" style="margin:0">Weekly bookings need the owner's OK; you'll see the result under My account. Weeks that are taken or closed are skipped. Pay at the front desk, per session or all at once.</p>
         ${c.err ? `<div class="err">${esc(c.err)}</div>` : ''}
         <div><button class="btn primary" data-act="reqSeries">Send weekly booking request</button></div>`; })()
-      : `<div><button class="btn primary" data-act="coBook">Continue to checkout</button></div>`}</div>`;
+      : `<div><button class="btn primary" data-act="coBook">Continue to checkout</button></div>`}</div>`}`;
   }
   return html + `</section>`;
 }
@@ -847,14 +904,20 @@ function custAvail() {
 }
 function custOpenGym() {
   const g = UI.og;
+  const tl = trainersList(), u = me();
+  if (g.trainer && !tl.some(t => t.id === g.trainer)) g.trainer = '';
   const form = w => `<div class="stack" style="gap:8px">${w === 'drop' ? `<label class="field"><span>Day</span>${dateInp('UI.og.date', false)}</label>` : ''}
+      ${w === 'mem' && tl.length ? `<label class="field"><span>Your trainer (optional)</span><select ${bind('UI.og.trainer')}><option value="">No trainer</option>${tl.map(t => `<option value="${esc(t.id)}"${g.trainer === t.id ? ' selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>` : ''}
       ${g.which === w && g.err ? `<div class="err">${esc(g.err)}</div>` : ''}<div><button class="btn primary" data-act="coOpen" data-val="${w}">${w === 'mem' ? 'Start membership' : 'Buy a day pass'}</button></div></div>`;
   return `<section class="stack"><h2>Gym access for private training</h2>
     <p class="muted" style="margin:0">Use the gym for your own private training sessions. Check <button class="linkbtn" data-act="tab" data-val="avail">Availability</button> for open times.</p>
     <div class="grid2"><div class="card stack"><h3>Monthly membership</h3><div class="stat"><b>${money(S.membership)}</b><span class="muted">per month, billed automatically</span></div>
       <p style="margin:0">Gym access for private training any day we're open. Cancel anytime; access runs to the end of the paid month.</p>${form('mem', S.membership)}</div>
     <div class="card stack"><h3>Day pass</h3><div class="stat"><b>${money(S.dropIn)}</b><span class="muted">one day of gym access</span></div>
-      <p style="margin:0">One day of gym access for private training. No membership needed. Show your confirmation at the front desk.</p>${form('drop', S.dropIn)}</div></div></section>`;
+      <p style="margin:0">One day of gym access for private training. No membership needed. Show your confirmation at the front desk.</p>${form('drop', S.dropIn)}</div></div>
+    ${isTrainer(u) ? trainerCard(u) : `<div class="card stack"><h3>StackLab in-house trainer</h3><div class="stat"><b>${money(S.trainerPkg)}</b><span class="muted">${S.trainerHours} hours of half-court time</span></div>
+      <p style="margin:0">Train your own clients at StackLab. Trainers need the owners' approval first; once approved, buy hours and book half-court time online.</p>
+      <div>${u && u.trainer === 'pending' ? '<span class="pill warn">Application waiting for approval</span>' : `<button class="btn primary" data-act="tab" data-val="trainer">Apply to be a trainer</button>`}</div></div>`}</section>`;
 }
 const onlineReady = kind => STRIPE_ON && LIVE;
 const payRef = (kind, id) => (kind === 'res' ? (find('reservations', id) || {}).code : kind.toUpperCase() + '-' + id.slice(-5).toUpperCase());
@@ -865,6 +928,7 @@ function myDues(u) {
   for (const g of S.regs) if (g.email.toLowerCase() === e && g.status === 'active' && (g.due || 0) > 0) { const c = S.classes.find(x => x.id === g.classId); out.push({ kind: 'reg', id: g.id, what: `Class: ${c.name} (${g.name})`, amt: g.due }); }
   for (const m of S.members) if (m.email.toLowerCase() === e && (m.owed || 0) > 0) out.push({ kind: 'mem', id: m.id, what: 'Gym-access membership', amt: m.owed });
   for (const d of S.dropins) if (d.email.toLowerCase() === e && (d.due || 0) > 0) out.push({ kind: 'drop', id: d.id, what: `Gym-access day pass, ${fmtD(d.date)}`, amt: d.due });
+  for (const k of pkgsOf(u)) if (k.status !== 'cancelled' && (k.due || 0) > 0) out.push({ kind: 'pkg', id: k.id, what: `Trainer package (${k.hours} hours of half court)`, amt: k.due });
   return out.map(x => ({ ...x, ref: payRef(x.kind, x.id) }));
 }
 function myTxns(u) {
@@ -873,6 +937,7 @@ function myTxns(u) {
   S.regs.forEach(g => g.email.toLowerCase() === e && mine.add('reg:' + g.id));
   S.members.forEach(m => m.email.toLowerCase() === e && mine.add('mem:' + m.id));
   S.dropins.forEach(d => d.email.toLowerCase() === e && mine.add('drop:' + d.id));
+  pkgsOf(u).forEach(k => mine.add('pkg:' + k.id));
   return S.txns.filter(t => t.ref && mine.has(t.ref.kind + ':' + t.ref.id)).sort((a, b) => b.at.localeCompare(a.at));
 }
 function custPay() {
@@ -904,7 +969,7 @@ function custPay() {
       : (m.owed || 0) > 0 ? '' : `<p style="margin:0">Pay automatically each month instead of at the desk. Your first card charge is on ${fmtD(m.nextBill)}.</p>
         <div><button class="btn" data-act="stripeMem" data-id="${m.id}">Turn on autopay</button></div>`).join('')}
       ${myMems.some(m => m.autopay) ? `<div><button class="btn" data-act="stripePortal">Update card, see receipts or cancel</button></div>` : ''}</div>`;
-  const TL = { rental: 'Court rental', class: 'Class', membership: 'Membership', dropin: 'Day pass', refund: 'Refund', adjustment: 'Adjustment' };
+  const TL = { rental: 'Court rental', class: 'Class', membership: 'Membership', dropin: 'Day pass', trainer: 'Trainer package', refund: 'Refund', adjustment: 'Adjustment' };
   out += `<div class="card stack"><h3>Payment history</h3>${tx.length ? `<div class="tbl"><table><tr><th>Date</th><th>Description</th><th>Method</th><th class="num">Amount</th></tr>
     ${tx.map(t => `<tr><td class="small">${fmtD(t.at.slice(0, 10))}</td><td>${esc(t.desc)}</td><td class="small">${t.method === 'card' ? 'Card' : 'Front desk'}</td><td class="num" style="color:${t.amount < 0 ? 'var(--danger)' : 'inherit'}">${money(t.amount)}</td></tr>`).join('')}</table></div>
     <p class="small muted" style="margin:0">Need a receipt for your records? This list is your receipt; ask the front desk for a printed copy.</p>` : '<p class="muted" style="margin:0">No payments yet.</p>'}</div>`;
@@ -930,7 +995,8 @@ function custMine() {
     : a && a.status === 'pending' ? '<span class="pill warn">Court-rental application pending</span>'
     : `<span class="pill gray">Not approved for court rentals</span> <button class="btn sm" data-act="tab" data-val="book">Apply</button>`;
   let out = `<section class="card stack"><div class="row"><h2 style="flex:1">My account</h2><button class="btn sm" data-act="logout">Log out</button></div>
-    <dl class="kv"><dt>Name</dt><dd>${esc(u.name)}</dd><dt>Username</dt><dd>${esc(u.username)}</dd><dt>Email</dt><dd>${esc(u.email)}</dd><dt>Phone</dt><dd>${esc(u.phone || '—')}</dd><dt>Court rentals</dt><dd>${access}</dd></dl>`;
+    <dl class="kv"><dt>Name</dt><dd>${esc(u.name)}</dd><dt>Username</dt><dd>${esc(u.username)}</dd><dt>Email</dt><dd>${esc(u.email)}</dd><dt>Phone</dt><dd>${esc(u.phone || '—')}</dd><dt>Court rentals</dt><dd>${access}</dd>
+      ${isTrainer(u) ? `<dt>Trainer</dt><dd><span class="pill ok">StackLab trainer</span> ${hrsTxt(trainerMinLeft(u))} left <button class="btn sm" data-act="tab" data-val="trainer">Trainer hours</button></dd>` : u.trainer === 'pending' ? `<dt>Trainer</dt><dd><span class="pill warn">Trainer application pending</span></dd>` : ''}</dl>`;
   const owed = r2(myDues(u).reduce((x, d) => x + d.amt, 0)), pw = UI.pwc;
   if (owed > 0) out += `<div class="notice row" style="justify-content:space-between"><span>You have ${money(owed)} due.</span><button class="btn sm primary" data-act="tab" data-val="pay">Pay now</button></div>`;
   out += `<details${pw.err || pw.ok ? ' open' : ''}><summary class="small" style="cursor:pointer">Change password</summary><div class="stack" style="gap:8px;margin-top:8px;max-width:360px">
@@ -944,13 +1010,15 @@ function custMine() {
   const gs = S.regs.filter(g => g.email.toLowerCase() === e);
   const ms = S.members.filter(m => m.email.toLowerCase() === e);
   const dd = S.dropins.filter(d => d.email.toLowerCase() === e);
-  if (!rs.length && !gs.length && !ms.length && !dd.length) return out + `<p class="muted" style="margin:0">No bookings, classes or passes yet.</p></section>`;
+  const kk = pkgsOf(u);
+  if (!rs.length && !gs.length && !ms.length && !dd.length && !kk.length) return out + `<p class="muted" style="margin:0">No bookings, classes or passes yet.</p></section>`;
   const due = n => n > 0 ? `<br><span class="pill warn">${money(n)} due</span>` : '';
   const sq = S.apps.filter(x => x.type === 'series' && x.userId === u.id).sort((a, b) => b.at.localeCompare(a.at));
   if (sq.length) out += `<div><div class="lab">Weekly booking requests</div>${sq.map(q => `<p style="margin:4px 0">${esc(seriesLabel(q))} ${q.status === 'approved' ? `<span class="pill ok">Approved${q.booked ? ' · ' + q.booked.length + ' sessions booked' : ''}</span>` : q.status === 'declined' ? `<span class="pill bad">Not approved</span>${q.ownerNote ? ' <span class="small muted">“' + esc(q.ownerNote) + '”</span>' : ''}` : '<span class="pill warn">Waiting for approval</span>'}</p>`).join('')}</div>`;
-  if (rs.length) out += `<div><div class="lab">Court rentals</div><div class="tbl"><table><tr><th>When</th><th>Space</th><th>Code</th><th class="num">Price</th><th>Status</th></tr>${rs.map(r => `<tr><td>${fmtD(r.date)}<br>${fmtT(r.start)}–${fmtT(r.end)}</td><td>${resLabel(r.resources)}</td><td>${r.code}</td><td class="num">${money(r.total)}${r.status === 'confirmed' ? due(r2(r.total - r.paid)) : ''}</td><td>${r.status === 'cancelled' ? '<span class="pill bad">Cancelled</span>' : r.date < t ? '<span class="pill gray">Past</span>' : `<span class="pill ok">Confirmed</span><br>${canSelfCancel(r) ? askBtn('cc' + r.id, 'Cancel', 'custCancel', `data-id="${r.id}"`, 'btn sm') : '<span class="small muted">Within 24 hrs: call the desk to change</span>'}`}</td></tr>`).join('')}</table></div></div>`;
+  if (rs.length) out += `<div><div class="lab">Court rentals</div><div class="tbl"><table><tr><th>When</th><th>Space</th><th>Code</th><th class="num">Price</th><th>Status</th></tr>${rs.map(r => `<tr><td>${fmtD(r.date)}<br>${fmtT(r.start)}–${fmtT(r.end)}</td><td>${resLabel(r.resources)}</td><td>${r.code}</td><td class="num">${r.usePkg ? 'Trainer hrs' : money(r.total)}${r.status === 'confirmed' ? due(r2(r.total - r.paid)) : ''}</td><td>${r.status === 'cancelled' ? '<span class="pill bad">Cancelled</span>' : r.date < t ? '<span class="pill gray">Past</span>' : `<span class="pill ok">Confirmed</span><br>${canSelfCancel(r) ? askBtn('cc' + r.id, 'Cancel', 'custCancel', `data-id="${r.id}"`, 'btn sm') : '<span class="small muted">Within 24 hrs: call the desk to change</span>'}`}</td></tr>`).join('')}</table></div></div>`;
   if (gs.length) out += `<div><div class="lab">Classes</div>${gs.map(g => { const c = S.classes.find(x => x.id === g.classId); return `<p style="margin:4px 0">${esc(g.name)}: <b>${esc(c.name)}</b>, ${classSchedule(c)} ${g.status !== 'active' || c.status === 'cancelled' ? '<span class="pill bad">Cancelled</span>' : '<span class="pill ok">Registered</span>'}${g.status === 'active' ? due(g.due || 0) : ''}</p>`; }).join('')}</div>`;
-  if (ms.length) out += `<div><div class="lab">Membership</div>${ms.map(m => `<p style="margin:4px 0">${memberStatus(m).html}${due(m.owed || 0)}</p>`).join('')}</div>`;
+  if (ms.length) out += `<div><div class="lab">Membership</div>${ms.map(m => `<p style="margin:4px 0">${memberStatus(m).html}${m.trainer ? ` · trainer ${esc(m.trainer.name)}` : ''}${due(m.owed || 0)}</p>`).join('')}</div>`;
+  if (kk.length) out += `<div><div class="lab">Trainer packages</div>${kk.map(k => `<p style="margin:4px 0">${fmtD(k.at.slice(0, 10))} · ${k.hours} hours · ${money(k.price)} ${k.status === 'cancelled' ? '<span class="pill bad">Cancelled</span>' : pkgPaid(k) ? '<span class="pill ok">Paid</span>' : ''}${k.status === 'cancelled' ? '' : due(k.due || 0)}</p>`).join('')}</div>`;
   if (dd.length) out += `<div><div class="lab">Day passes</div>${dd.map(d => `<p style="margin:4px 0">${fmtD(d.date)} · ${money(d.price)}${due(d.due || 0)}</p>`).join('')}</div>`;
   return out + `</section>`;
 }
@@ -1109,7 +1177,7 @@ function ownerReservations() {
       <input type="text" ${bind('UI.rf.q', true)} value="${esc(UI.rf.q)}" placeholder="Search name, email or code"></div>
     <div class="card tbl" style="padding:0"><table><tr><th>When</th><th>Space</th><th>Customer</th><th class="num">Price</th><th class="num">Paid</th><th>${f === 'cancelled' ? 'Cancellation' : ''}</th></tr>
     ${list.map(r => `<tr><td>${fmtD(r.date)}<br><span class="muted">${fmtT(r.start)}–${fmtT(r.end)}</span></td><td>${resLabel(r.resources)}</td><td>${esc(r.customer.name)}<br><span class="muted small">${esc(r.customer.email)} · ${r.code}</span></td>
-      <td class="num">${money(r.total)}</td><td class="num">${money(r.paid)}${r.status === 'confirmed' && r.paid < r.total ? '<br><span class="pill warn">due</span>' : ''}</td>
+      <td class="num">${r.usePkg ? 'Trainer hrs' : money(r.total)}</td><td class="num">${money(r.paid)}${r.status === 'confirmed' && r.paid < r.total ? '<br><span class="pill warn">due</span>' : ''}</td>
       <td>${r.status === 'cancelled' ? `<span class="small">${fmtD(r.cancel.at.slice(0, 10))} · ${r.cancel.refund ? 'refunded ' + money(r.cancel.refund) : 'no refund'} · time ${r.cancel.keep ? 'kept blocked' : 'released'}${r.cancel.reason ? '<br>“' + esc(r.cancel.reason) + '”' : ''}</span>` : `<button class="btn sm" data-act="showRes" data-id="${r.id}">Open</button>`}</td></tr>`).join('') || `<tr><td colspan="6" class="muted">Nothing here.</td></tr>`}</table></div>
     <h3>Customer emails sent</h3>
     <div class="card tbl" style="padding:0"><table><tr><th>Sent</th><th>To</th><th>Message</th></tr>${S.outbox.slice(0, 30).map(m => `<tr><td class="small">${new Date(m.at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</td><td class="small">${esc(m.to)}</td><td><b>${esc(m.subject)}</b><br><span class="small muted">${esc(m.body)}</span></td></tr>`).join('') || '<tr><td colspan="3" class="muted">No emails yet. Confirmations, changes and cancellations show up here.</td></tr>'}</table></div>
@@ -1135,7 +1203,9 @@ function ownerPricing() {
       <div class="card stack"><h3>Half-court adjustments</h3><p class="small muted" style="margin:0">Add or subtract dollars per hour for a specific half (for example, the half with the better hoops). Applies to half-court rentals only.</p>
         <div class="rates">${RES.map(r => `<label>${r.name}<input type="number" ${bind(`S.adj.${r.id}`, true)} data-num value="${S.adj[r.id]}"></label>`).join('')}</div></div>
       <div class="card stack"><h3>Gym access for private training</h3><div class="rates"><label>Day pass $<input type="number" min="0" ${bind('S.dropIn', true)} data-num value="${S.dropIn}"></label><label>Membership $/month<input type="number" min="0" ${bind('S.membership', true)} data-num value="${S.membership}"></label></div>
-        <p class="small muted" style="margin:0">A membership price change applies to new members; current members keep their rate.</p></div></div></div></div>`;
+        <p class="small muted" style="margin:0">A membership price change applies to new members; current members keep their rate.</p></div>
+      <div class="card stack"><h3>In-house trainer package</h3><div class="rates"><label>Package price $<input type="number" min="0" ${bind('S.trainerPkg', true)} data-num value="${S.trainerPkg}"></label><label>Hours of half court<input type="number" min="1" ${bind('S.trainerHours', true)} data-num value="${S.trainerHours}"></label></div>
+        <p class="small muted" style="margin:0">Changes apply to packages bought after the change.</p></div></div></div></div>`;
 }
 function ownerClasses() {
   return `<div class="stack"><div class="calbar"><h2>Classes</h2><button class="btn primary" data-act="newClass">New class</button></div>
@@ -1150,11 +1220,12 @@ function ownerMembers() {
   return `<div class="stack"><div class="calbar"><h2>Memberships</h2><button class="btn primary" data-act="runBilling" ${due.length ? '' : 'disabled'}>Bill ${due.length} due member${due.length === 1 ? '' : 's'} now</button></div>
     <p class="muted small" style="margin:0">Members on autopay are charged by Stripe each month automatically. This button records the monthly charge for members who pay at the front desk.</p>
     <div class="card tbl" style="padding:0"><table><tr><th>Member</th><th>Since</th><th class="num">Rate</th><th>Status</th><th></th></tr>
-    ${S.members.map(m => { const st = memberStatus(m); return `<tr><td>${esc(m.name)}<br><span class="small muted">${esc(m.email)}</span></td><td>${fmtD(m.start)}</td><td class="num">${money(m.price)}/mo</td><td>${st.html}</td>
+    ${S.members.map(m => { const st = memberStatus(m); return `<tr><td>${esc(m.name)}<br><span class="small muted">${esc(m.email)}</span>${m.trainer ? `<br><span class="small">Trainer: <b>${esc(m.trainer.name)}</b></span>` : ''}</td><td>${fmtD(m.start)}</td><td class="num">${money(m.price)}/mo</td><td>${st.html}</td>
       <td>${m.status === 'active' ? `${m.autopay ? '<span class="pill ok">Autopay</span> ' : ''}${st.key === 'due' && !m.autopay ? `<button class="btn sm" data-act="billOne" data-id="${m.id}">Charge ${money(m.price)}</button> ` : ''}${askBtn('mc' + m.id, 'Cancel', 'memCancel', `data-id="${m.id}"`, 'btn sm danger')}` : `<button class="btn sm" data-act="memReact" data-id="${m.id}">Reactivate</button>`}</td></tr>`; }).join('')}</table></div>
     <div class="card stack"><h3>Add a member</h3><div class="fields">${txt('UI.nm.name', 'Name')}${txt('UI.nm.email', 'Email', 'email')}</div>${UI.nm.err ? `<div class="err">${esc(UI.nm.err)}</div>` : ''}
       <div><button class="btn" data-act="memAdd">Add and charge ${money(S.membership)}</button></div></div>
-    <h3>Day passes</h3><div class="card tbl" style="padding:0"><table><tr><th>Day</th><th>Name</th><th class="num">Paid</th></tr>${[...S.dropins].reverse().map(d => `<tr><td>${fmtD(d.date)}</td><td>${esc(d.name)}<br><span class="small muted">${esc(d.email)}</span></td><td class="num">${money(d.price)}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">None yet.</td></tr>'}</table></div></div>`;
+    <h3>Day passes</h3><div class="card tbl" style="padding:0"><table><tr><th>Day</th><th>Name</th><th class="num">Paid</th></tr>${[...S.dropins].reverse().map(d => `<tr><td>${fmtD(d.date)}</td><td>${esc(d.name)}<br><span class="small muted">${esc(d.email)}</span></td><td class="num">${money(d.price)}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">None yet.</td></tr>'}</table></div>
+    <h3>Trainers</h3><div class="card tbl" style="padding:0"><table><tr><th>Trainer</th><th class="num">Packages paid</th><th class="num">Hours used</th><th class="num">Hours left</th><th class="num">Members</th></tr>${S.users.filter(u => isTrainer(u) || pkgsOf(u).length).map(u => `<tr><td>${esc(u.name)}<br><span class="small muted">${esc(u.email)}</span></td><td class="num">${pkgsOf(u).filter(pkgPaid).length}${pkgsOf(u).some(k => k.status !== 'cancelled' && (k.due || 0) > 0) ? '<br><span class="pill warn">unpaid</span>' : ''}</td><td class="num">${hrsTxt(pkgUsedBy(u).reduce((a, r) => a + r.end - r.start, 0))}</td><td class="num">${hrsTxt(trainerMinLeft(u))}</td><td class="num">${S.members.filter(m => m.status === 'active' && m.trainer && m.trainer.id === u.id).length}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">No trainers yet. Approve one under Customers.</td></tr>'}</table></div></div>`;
 }
 function ownerLogin() {
   const f = UI.olog;
@@ -1164,7 +1235,8 @@ function ownerLogin() {
     <div class="row"><button class="btn primary" data-act="doOwnerLogin">Log in</button><button class="btn" data-act="view" data-val="customer">Back to website</button></div></section>`;
 }
 function ownerCustomers() {
-  const pend = S.apps.filter(a => a.status === 'pending' && a.type !== 'series').sort((a, b) => a.at.localeCompare(b.at));
+  const pend = S.apps.filter(a => a.status === 'pending' && !a.type).sort((a, b) => a.at.localeCompare(b.at));
+  const tpend = S.apps.filter(a => a.status === 'pending' && a.type === 'trainer').sort((a, b) => a.at.localeCompare(b.at));
   const sreq = S.apps.filter(a => a.status === 'pending' && a.type === 'series').sort((a, b) => a.at.localeCompare(b.at));
   const uOf = id => S.users.find(u => u.id === id);
   const accPill = u => u.access === 'approved' ? '<span class="pill ok">Approved</span>' : u.access === 'pending' ? '<span class="pill warn">Pending</span>' : u.access === 'declined' ? '<span class="pill bad">Declined</span>' : '<span class="pill gray">Not applied</span>';
@@ -1178,6 +1250,12 @@ function ownerCustomers() {
       <label class="field"><span>Note to customer (optional, sent if declined)</span><input type="text" ${bind(`UI.dnote.${q.id}`)} value="${esc((UI.dnote || {})[q.id] || '')}"></label>
       <div class="row"><button class="btn primary" data-act="approveSeries" data-id="${q.id}" ${open ? '' : 'disabled'}>Approve and book ${open} week${open === 1 ? '' : 's'}</button>${askBtn('dsr' + q.id, 'Decline', 'declineSeries', `data-id="${q.id}"`)}</div></div>`; }).join('')}</div>`
       : '<p class="muted" style="margin:0">No weekly requests waiting.</p>'}
+    <h3>Trainer applications ${tpend.length ? `<span class="badge">${tpend.length}</span>` : ''}</h3>
+    ${tpend.length ? `<div class="grid2">${tpend.map(a => { const u = uOf(a.userId) || {}; return `<div class="card stack"><div><h3>${esc(u.name || a.name || '')}</h3><p class="small muted" style="margin:2px 0 0">${esc(u.email || '')} · ${esc(u.phone || '')} · applied ${fmtD(a.at.slice(0, 10))}</p></div>
+      <dl class="kv">${a.org ? `<dt>Business</dt><dd>${esc(a.org)}</dd>` : ''}<dt>Trains</dt><dd>${esc(a.who || '—')}</dd><dt>Experience</dt><dd>${esc(a.exp || '—')}</dd>${a.notes ? `<dt>Notes</dt><dd>${esc(a.notes)}</dd>` : ''}</dl>
+      <label class="field"><span>Note to trainer (optional, sent if declined)</span><input type="text" ${bind(`UI.dnote.${a.id}`)} value="${esc((UI.dnote || {})[a.id] || '')}"></label>
+      <div class="row"><button class="btn primary" data-act="approveTrainer" data-id="${a.id}">Approve trainer</button>${askBtn('dtr' + a.id, 'Decline', 'declineTrainer', `data-id="${a.id}"`)}</div></div>`; }).join('')}</div>`
+      : '<p class="muted" style="margin:0">No trainer applications waiting.</p>'}
     <h3>Court-rental applications ${pend.length ? `<span class="badge">${pend.length}</span>` : ''}</h3>
     ${pend.length ? `<div class="grid2">${pend.map(a => { const u = uOf(a.userId); return `<div class="card stack"><div><h3>${esc(u.name)}</h3><p class="small muted" style="margin:2px 0 0">${esc(u.email)} · ${esc(u.phone || '')} · applied ${fmtD(a.at.slice(0, 10))}</p></div>
       <dl class="kv"><dt>Use</dt><dd>${esc(a.use)}</dd>${a.org ? `<dt>Group</dt><dd>${esc(a.org)}</dd>` : ''}<dt>Size</dt><dd>${esc(a.size || '—')}</dd><dt>When</dt><dd>${esc(a.when || '—')}</dd>${a.notes ? `<dt>Notes</dt><dd>${esc(a.notes)}</dd>` : ''}</dl>
@@ -1185,10 +1263,11 @@ function ownerCustomers() {
       <div class="row"><button class="btn primary" data-act="approve" data-id="${a.id}">Approve</button>${askBtn('dec' + a.id, 'Decline', 'decline', `data-id="${a.id}"`)}</div></div>`; }).join('')}</div>`
       : '<p class="muted" style="margin:0">No applications waiting.</p>'}
     <div class="row"><h3 style="flex:1">All accounts (${S.users.length})</h3><input type="text" ${bind('UI.cq', true)} value="${esc(UI.cq || '')}" placeholder="Search name, username or email"></div>
-    <div class="card tbl" style="padding:0"><table><tr><th>Customer</th><th>Username</th><th>Joined</th><th>Court rentals</th><th></th></tr>
+    <div class="card tbl" style="padding:0"><table><tr><th>Customer</th><th>Username</th><th>Joined</th><th>Court rentals</th><th>Trainer</th><th></th></tr>
     ${users.map(u => `<tr><td>${esc(u.name)}<br><span class="small muted">${esc(u.email)} · ${esc(u.phone || '')}</span></td><td>${esc(u.username)}</td><td>${fmtD(u.createdAt.slice(0, 10))}</td><td>${accPill(u)}</td>
-      <td><div class="row" style="gap:6px">${u.access === 'approved' ? askBtn('rev' + u.id, 'Revoke', 'revoke', `data-id="${u.id}"`, 'btn sm danger') : `<button class="btn sm" data-act="grant" data-id="${u.id}">Approve</button>`}${askBtn('pw' + u.id, LIVE ? 'Send reset email' : 'Reset password', 'resetPw', `data-id="${u.id}"`, 'btn sm')}</div></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No accounts yet.</td></tr>'}</table></div>
-    <p class="small muted" style="margin:0">Approved customers can book court time online. Everyone with an account can sign up for classes or buy gym access for private training.</p></div>`;
+      <td>${isTrainer(u) ? `<span class="pill ok">Trainer</span><br><span class="small muted">${hrsTxt(trainerMinLeft(u))} left</span>` : u.trainer === 'pending' ? '<span class="pill warn">Pending</span>' : '<span class="muted small">—</span>'}</td>
+      <td><div class="row" style="gap:6px">${u.access === 'approved' ? askBtn('rev' + u.id, 'Revoke', 'revoke', `data-id="${u.id}"`, 'btn sm danger') : `<button class="btn sm" data-act="grant" data-id="${u.id}">Approve</button>`}${isTrainer(u) ? askBtn('rtr' + u.id, 'Remove trainer', 'revokeTrainer', `data-id="${u.id}"`, 'btn sm danger') : `<button class="btn sm" data-act="grantTrainer" data-id="${u.id}">Make trainer</button>`}${askBtn('pw' + u.id, LIVE ? 'Send reset email' : 'Reset password', 'resetPw', `data-id="${u.id}"`, 'btn sm')}</div></td></tr>`).join('') || '<tr><td colspan="6" class="muted">No accounts yet.</td></tr>'}</table></div>
+    <p class="small muted" style="margin:0">Approved customers can book court time online. Trainers buy hours and book half courts with them. Everyone with an account can sign up for classes or buy gym access for private training.</p></div>`;
 }
 function duesList() {
   const out = [];
@@ -1196,6 +1275,7 @@ function duesList() {
   for (const g of S.regs) if (g.status === 'active' && (g.due || 0) > 0) { const c = S.classes.find(x => x.id === g.classId); out.push({ inv: g.invoice, kind: 'reg', id: g.id, who: g.name, what: c.name, amt: g.due }); }
   for (const m of S.members) if ((m.owed || 0) > 0) out.push({ inv: m.invoice, autopay: m.autopay, kind: 'mem', id: m.id, who: m.name, what: 'Gym-access membership' + (m.autopay ? ' (autopay)' : ''), amt: m.owed });
   for (const d of S.dropins) if ((d.due || 0) > 0) out.push({ inv: d.invoice, kind: 'drop', id: d.id, who: d.name, what: `Day pass ${fmtD(d.date)}`, amt: d.due });
+  for (const k of S.packages) if (k.status !== 'cancelled' && (k.due || 0) > 0) out.push({ inv: k.invoice, kind: 'pkg', id: k.id, who: k.name, what: `Trainer package (${k.hours} hours)`, amt: k.due });
   return out;
 }
 function ownerPayments() {
@@ -1207,7 +1287,7 @@ function ownerPayments() {
       : `<button class="btn sm" data-act="stripeInvoice" data-kind="${d.kind}" data-id="${d.id}">Email invoice</button>`}</div></td></tr>`).join('') || '<tr><td colspan="4" class="muted">Nothing due.</td></tr>'}</table></div>`;
   const sum = f => r2(S.txns.filter(f).reduce((a, x) => a + x.amount, 0));
   const list = [...S.txns].sort((a, b) => b.at.localeCompare(a.at));
-  const TL = { rental: 'Court rental', class: 'Class', membership: 'Membership', dropin: 'Day pass', refund: 'Refund', adjustment: 'Adjustment' };
+  const TL = { rental: 'Court rental', class: 'Class', membership: 'Membership', dropin: 'Day pass', trainer: 'Trainer package', refund: 'Refund', adjustment: 'Adjustment' };
   return `<div class="stack"><h2>Payments</h2>
     <div class="grid2" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))"><div class="card stat"><span class="muted small">Today (net)</span><b>${money(sum(x => x.at.slice(0, 10) === t))}</b></div>
       <div class="card stat"><span class="muted small">This month (net)</span><b>${money(sum(x => x.at.slice(0, 7) === mo))}</b></div>
@@ -1252,7 +1332,7 @@ function render() {
     if (UI.ctab === 'account' && !u) { UI.ctab = 'login'; UI.after = 'account'; }
     if (UI.ctab === 'checkout' && !u) UI.ctab = 'login';
     if (UI.ctab === 'pay' && !u) { UI.ctab = 'login'; UI.after = 'pay'; }
-    body = (UI.flash ? `<div class="flash" style="margin-bottom:12px"><span>${esc(UI.flash)}</span><button class="btn sm" data-act="unflash">OK</button></div>` : '') + { newpw: custNewPw, pay: custPay, policies: custPolicies, book: custBook, avail: custAvail, classes: custClasses, opengym: custOpenGym, account: custMine, login: custLogin, signup: custSignup, checkout: custCheckout }[UI.ctab]();
+    body = (UI.flash ? `<div class="flash" style="margin-bottom:12px"><span>${esc(UI.flash)}</span><button class="btn sm" data-act="unflash">OK</button></div>` : '') + { newpw: custNewPw, pay: custPay, policies: custPolicies, book: custBook, avail: custAvail, classes: custClasses, opengym: custOpenGym, account: custMine, login: custLogin, signup: custSignup, checkout: custCheckout, trainer: custTrainer }[UI.ctab]();
   } else {
     const main = { calendar: ownerCalendar, reservations: ownerReservations, customers: ownerCustomers, pricing: ownerPricing, classes: ownerClasses, members: ownerMembers, payments: ownerPayments, settings: ownerSettings }[UI.otab]();
     const p = UI.panel;
@@ -1351,12 +1431,57 @@ const ACT = {
     notify(u.email, 'About your weekly booking request', `We can't approve ${seriesLabel(q)} right now.${note ? ' ' + note : ''} You can still book single times online.`);
     UI.flash = `Declined ${u.name}'s weekly booking request.`; UI.confirm = null; save();
   },
-  cmode(a) { UI.cs.mode = a.dataset.val; UI.cs.start = null; }, cpick(a) { ACT.togArr({ dataset: { path: 'UI.cs.custom', val: a.dataset.val } }); UI.cs.start = null; },
+  cmode(a) { UI.cs.mode = a.dataset.val; UI.cs.start = null; },
+  cpkg(a) { UI.cs.pkg = a.dataset.val === '1'; UI.cs.start = null; UI.cs.err = ''; if (!UI.cs.pkg) UI.cs.mode = 'full'; },
+  bookPkg() { UI.cs.pkg = true; UI.cs.start = null; UI.ctab = 'book'; window.scrollTo(0, 0); },
+  coPkg() {
+    const u = me(); if (!u) { UI.after = 'trainer'; UI.ctab = 'signup'; return; }
+    if (!isTrainer(u)) { UI.ctab = 'trainer'; return; }
+    UI.co = { kind: 'pkg', back: 'opengym', title: 'StackLab in-house trainer package',
+      lines: [{ label: `${S.trainerHours} hours of half court`, rule: 'Trainer package', sub: 'Book any open half court in 30-minute steps', amount: S.trainerPkg }], total: S.trainerPkg,
+      rows: [['Includes', `${S.trainerHours} hours of half-court time`], ['Hours left now', hrsTxt(trainerMinLeft(u))]], phone: u.phone || '', err: '', done: '' };
+    UI.ctab = 'checkout'; window.scrollTo(0, 0);
+  },
+  doTrainerApply() {
+    const u = me(), f = UI.ta; f.err = ''; if (!u) return;
+    if (!f.who.trim() || !f.exp.trim()) return void (f.err = 'Tell the owners who you train and about your experience.');
+    if (!f.rules) return void (f.err = 'Please agree to the gym rules.');
+    S.apps.push({ id: uid('a'), type: 'trainer', userId: u.id, at: nowISO(), status: 'pending', decidedAt: '', ownerNote: '', name: u.name, org: f.org.trim(), who: f.who.trim(), exp: f.exp.trim(), notes: f.notes.trim() });
+    u.trainer = 'pending';
+    notify(u.email, 'Trainer application received', 'Thanks for applying to be a StackLab in-house trainer. The owners will email you when it is reviewed.');
+    UI.ta = blankTa(); window.scrollTo(0, 0); save();
+  },
+  approveTrainer(a) {
+    const ap = find('apps', a.dataset.id), u = S.users.find(x => x.id === ap.userId);
+    ap.status = 'approved'; ap.decidedAt = nowISO(); if (u) u.trainer = 'approved';
+    if (u) notify(u.email, 'You are a StackLab in-house trainer', `You're approved. Log in, open Gym access and buy ${S.trainerHours} hours of half-court time for ${money(S.trainerPkg)}, then book your sessions under Rent a court.`);
+    UI.flash = `Approved ${u ? u.name : 'the trainer'}. They can buy trainer hours now.`; save();
+  },
+  declineTrainer(a) {
+    const ap = find('apps', a.dataset.id), u = S.users.find(x => x.id === ap.userId), note = ((UI.dnote || {})[ap.id] || '').trim();
+    ap.status = 'declined'; ap.decidedAt = nowISO(); ap.ownerNote = note; if (u) u.trainer = 'declined';
+    if (u) notify(u.email, 'About your trainer application', `We are not able to approve you as a StackLab trainer right now.${note ? ' ' + note : ''}`);
+    UI.flash = `Declined ${u ? u.name : 'the'} trainer application.`; UI.confirm = null; save();
+  },
+  grantTrainer(a) {
+    const u = S.users.find(x => x.id === a.dataset.id); u.trainer = 'approved';
+    S.apps.filter(x => x.userId === u.id && x.status === 'pending' && x.type === 'trainer').forEach(x => { x.status = 'approved'; x.decidedAt = nowISO(); });
+    notify(u.email, 'You are a StackLab in-house trainer', `You're approved. Log in, open Gym access and buy ${S.trainerHours} hours of half-court time for ${money(S.trainerPkg)}.`);
+    UI.flash = `${u.name} is now a trainer.`; save();
+  },
+  revokeTrainer(a) { const u = S.users.find(x => x.id === a.dataset.id); u.trainer = 'none'; UI.flash = `${u.name} is no longer a trainer. Bookings they already made stay; unused hours stay on record if you approve them again.`; UI.confirm = null; save(); }, cpick(a) { ACT.togArr({ dataset: { path: 'UI.cs.custom', val: a.dataset.val } }); UI.cs.start = null; },
   cdate(a) { UI.cs.date = a.dataset.val; UI.cs.start = null; }, cstart(a) { UI.cs.start = +a.dataset.val; UI.cs.err = ''; },
   // checkout: build the order, then place it unpaid (pay at the desk until card payments are connected)
   coBook() {
     const c = UI.cs, o = startOptions(c.date, c.dur).find(x => x.m === c.start);
     if (!o || !o.set) { c.start = null; return; }
+    if (c.pkg) {
+      UI.co = { kind: 'res', free: true, back: 'book', title: 'Court time with trainer hours', date: c.date, set: o.set, start: c.start, end: c.start + c.dur,
+        lines: [{ label: resLabel(o.set), rule: 'Trainer package', sub: `${fmtDur(c.dur)} of your trainer hours`, amount: 0 }], total: 0,
+        rows: [['Space', resLabel(o.set)], ['Date', fmtD(c.date, { weekday: 'long', month: 'long', day: 'numeric' })], ['Time', `${fmtT(c.start)} – ${fmtT(c.start + c.dur)} (${fmtDur(c.dur)})`], ['Trainer hours left after', hrsTxt(trainerMinLeft(me()) - c.dur)]],
+        phone: me().phone || '', err: '', done: '' };
+      UI.ctab = 'checkout'; window.scrollTo(0, 0); return;
+    }
     const q = quote(c.date, o.set, c.start, c.start + c.dur);
     UI.co = { kind: 'res', back: 'book', title: 'Court rental', date: c.date, set: o.set, start: c.start, end: c.start + c.dur, lines: q.lines, total: q.total,
       rows: [['Space', resLabel(o.set)], ['Date', fmtD(c.date, { weekday: 'long', month: 'long', day: 'numeric' })], ['Time', `${fmtT(c.start)} – ${fmtT(c.start + c.dur)} (${fmtDur(c.dur)})`]],
@@ -1377,7 +1502,8 @@ const ACT = {
     const price = w === 'mem' ? S.membership : S.dropIn;
     UI.co = { kind: w, back: 'opengym', date: g.date, title: w === 'mem' ? 'Gym-access membership' : 'Gym-access day pass',
       lines: [{ label: w === 'mem' ? 'Monthly membership' : 'Day pass', rule: w === 'mem' ? 'first month' : fmtD(g.date), rate: price, hours: 1, amount: price }], total: price,
-      rows: w === 'mem' ? [['Starts', fmtD(TODAY(), { month: 'long', day: 'numeric' })], ['Renews', 'Monthly, cancel anytime']] : [['Day', fmtD(g.date, { weekday: 'long', month: 'long', day: 'numeric' })]],
+      rows: w === 'mem' ? [['Starts', fmtD(TODAY(), { month: 'long', day: 'numeric' })], ['Renews', 'Monthly, cancel anytime'], ...(g.trainer ? [['Trainer', (trainersList().find(t => t.id === g.trainer) || {}).name || '']] : [])] : [['Day', fmtD(g.date, { weekday: 'long', month: 'long', day: 'numeric' })]],
+      trainer: w === 'mem' ? (trainersList().find(t => t.id === g.trainer) || null) : null,
       phone: u.phone || '', err: '', done: '' };
     UI.ctab = 'checkout'; window.scrollTo(0, 0);
   },
@@ -1388,12 +1514,15 @@ const ACT = {
     const cust = { name: u.name, email: u.email, phone: u.phone || '' };
     let pr = null;
     if (o.kind === 'res') {
-      if (u.access !== 'approved') return void (o.err = 'Your account is not approved for court rentals yet.');
+      if (o.free) {
+        if (!isTrainer(u)) return void (o.err = 'Your account is not an approved StackLab trainer yet.');
+        if (trainerMinLeft(u) < o.end - o.start) return void (o.err = 'You do not have enough trainer hours left for that booking.');
+      } else if (u.access !== 'approved') return void (o.err = 'Your account is not approved for court rentals yet.');
       const c = conflict(o.date, o.set, o.start, o.end);
       if (c || (o.date === TODAY() && o.start <= nowMin())) return void (o.err = 'Someone just booked that time. Go back and pick another start time.');
-      const r = createReservation({ date: o.date, resources: o.set, start: o.start, end: o.end, customer: cust, total: o.total, lines: o.lines, method: 'unpaid', by: 'customer' });
-      r.userId = u.id; pr = { kind: 'res', id: r.id };
-      notify(u.email, `Booking confirmed: ${r.code}`, `${resLabel(r.resources)}, ${fmtD(r.date, { weekday: 'long', month: 'long', day: 'numeric' })}, ${fmtT(r.start)}–${fmtT(r.end)}. ${money(r.total)} due at the front desk. StackLab Tomball, 18618 FM 2920.`);
+      const r = createReservation({ date: o.date, resources: o.set, start: o.start, end: o.end, customer: cust, total: o.free ? 0 : o.total, lines: o.lines, method: 'unpaid', by: 'customer' });
+      r.userId = u.id; if (o.free) r.usePkg = true; pr = o.free ? null : { kind: 'res', id: r.id };
+      notify(u.email, `Booking confirmed: ${r.code}`, `${resLabel(r.resources)}, ${fmtD(r.date, { weekday: 'long', month: 'long', day: 'numeric' })}, ${fmtT(r.start)}–${fmtT(r.end)}. ${o.free ? 'Booked with your trainer hours.' : money(r.total) + ' due at the front desk.'} StackLab Tomball, 18618 FM 2920.`);
       o.done = `Booking ${r.code}: ${resLabel(r.resources)}, ${fmtD(r.date, { weekday: 'long', month: 'long', day: 'numeric' })}, ${fmtT(r.start)}–${fmtT(r.end)}.`;
       UI.cs.start = null;
     } else if (o.kind === 'class') {
@@ -1405,10 +1534,16 @@ const ACT = {
       notify(u.email, `Registered: ${c.name}`, `${g.name} is registered. ${classSchedule(c)}. ${money(c.price)} due at the front desk.`);
       o.done = `${g.name} is registered for ${c.name}.`;
     } else if (o.kind === 'mem') {
-      const t = TODAY(), m = { id: uid('m'), userId: u.id, name: u.name, email: u.email, start: t, price: S.membership, status: 'active', nextBill: addMonths(t, 1), cancelledAt: '', owed: S.membership };
+      const t = TODAY(), m = { id: uid('m'), userId: u.id, name: u.name, email: u.email, start: t, price: S.membership, status: 'active', nextBill: addMonths(t, 1), cancelledAt: '', owed: S.membership, trainer: o.trainer ? { id: o.trainer.id, name: o.trainer.name } : null };
       S.members.push(m); pr = { kind: 'mem', id: m.id };
       notify(u.email, 'Welcome to StackLab gym access', `Your membership is active. Pay the first ${money(m.price)} at the front desk. Renews ${fmtD(m.nextBill)}.`);
       o.done = `Your gym-access membership is active. Next renewal ${fmtD(m.nextBill)}.`;
+    } else if (o.kind === 'pkg') {
+      if (!isTrainer(u)) return void (o.err = 'Your account is not an approved StackLab trainer yet.');
+      const k = { id: uid('k'), userId: u.id, name: u.name, email: u.email, price: S.trainerPkg, hours: S.trainerHours, due: S.trainerPkg, paid: 0, status: 'active', at: nowISO() };
+      S.packages.push(k); pr = { kind: 'pkg', id: k.id };
+      notify(u.email, 'Trainer package', `${k.hours} hours of half-court time. ${money(k.price)} due; the hours unlock when it's paid.`);
+      o.done = `Trainer package: ${k.hours} hours of half-court time. The hours unlock as soon as it's paid.`;
     } else {
       const d = { id: uid('d'), userId: u.id, name: u.name, email: u.email, date: o.date, price: S.dropIn, due: S.dropIn };
       S.dropins.push(d); pr = { kind: 'drop', id: d.id };
@@ -1592,6 +1727,7 @@ const ACT = {
     if (k === 'res') return ACT.markPaid({ dataset: { id } });
     if (k === 'reg') { const g = find('regs', id), c = find('classes', g.classId); charge('class', `${c.name}: ${g.name}`, g.due, 'cash', { kind: 'reg', id }); g.paid = r2((g.paid || 0) + g.due); UI.flash = `Recorded ${money(g.due)} from ${g.name}.`; g.due = 0; }
     if (k === 'mem') { const m = find('members', id); charge('membership', `Gym-access membership: ${m.name}`, m.owed, 'cash', { kind: 'mem', id }); UI.flash = `Recorded ${money(m.owed)} from ${m.name}.`; m.owed = 0; }
+    if (k === 'pkg') { const p = find('packages', id); charge('trainer', `Trainer package: ${p.name} (${p.hours} hours)`, p.due, 'cash', { kind: 'pkg', id }); p.paid = r2((p.paid || 0) + p.due); UI.flash = `Recorded ${money(p.due)} from ${p.name}. Their ${p.hours} hours are unlocked.`; p.due = 0; }
     if (k === 'drop') { const d = find('dropins', id); charge('dropin', `Gym-access day pass: ${d.name} (${fmtD(d.date)})`, d.due, 'cash', { kind: 'drop', id }); UI.flash = `Recorded ${money(d.due)} from ${d.name}.`; d.due = 0; }
     save();
   },
@@ -1745,7 +1881,7 @@ function routeHash() {
   if (h === 'owner') { UI.view = 'owner'; return; }
   if (h === 'availability') { UI.view = 'customer'; UI.ctab = 'avail'; return; }
   if (h === 'access') { UI.view = 'customer'; UI.ctab = 'opengym'; return; }
-  if (['classes', 'opengym', 'avail', 'book', 'account', 'login', 'signup', 'pay', 'policies'].includes(h)) { UI.view = 'customer'; UI.ctab = h; }
+  if (['classes', 'opengym', 'avail', 'book', 'account', 'login', 'signup', 'pay', 'policies', 'trainer'].includes(h)) { UI.view = 'customer'; UI.ctab = h; }
 }
 try { routeHash(); window.addEventListener('hashchange', () => { routeHash(); render(); window.scrollTo(0, 0); }); } catch (e) {}
 render();
