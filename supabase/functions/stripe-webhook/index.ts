@@ -42,6 +42,27 @@ async function refund(txnId: string, of: string, amount: number, desc: string, r
   console.log(data ? "refund recorded" : "refund already recorded", txnId, of, amount);
 }
 
+// Card brand + last 4 (or wallet/Link) of the charge behind a payment, saved with the
+// transaction so owner reports can show which card paid. Never blocks recording a payment.
+async function cardOf(o: { payment_intent?: unknown; charge?: unknown }): Promise<Record<string, unknown>> {
+  try {
+    let ch: Stripe.Charge | null = null;
+    const id = (x: unknown) => (typeof x === "string" ? x : (x as any)?.id) as string | undefined;
+    if (id(o.charge)) ch = await stripe.charges.retrieve(id(o.charge)!);
+    else if (id(o.payment_intent)) {
+      const pi = await stripe.paymentIntents.retrieve(id(o.payment_intent)!, { expand: ["latest_charge"] });
+      ch = pi.latest_charge && typeof pi.latest_charge !== "string" ? pi.latest_charge : null;
+    }
+    const d = ch?.payment_method_details as any;
+    if (!d) return {};
+    const c = d.card ?? d.card_present ?? null;
+    return { card: { type: d.type, brand: c?.brand ?? null, last4: c?.last4 ?? null, wallet: c?.wallet?.type ?? null } };
+  } catch (e) {
+    console.error("card lookup failed", e);
+    return {};
+  }
+}
+
 async function memberIdFor(subId: string | null | undefined) {
   if (!subId) return null;
   const sub = await stripe.subscriptions.retrieve(subId);
@@ -49,15 +70,17 @@ async function memberIdFor(subId: string | null | undefined) {
 }
 
 async function handle(event: Stripe.Event) {
+  const live = { livemode: event.livemode };  // false = Stripe test mode (sandbox)
   switch (event.type) {
     case "checkout.session.completed":
     case "checkout.session.async_payment_succeeded": {
       const s = event.data.object as Stripe.Checkout.Session;
       if (s.mode === "payment" && s.payment_status === "paid") {
         const items = parseItems(s.metadata?.items);
+        const card = await cardOf({ payment_intent: s.payment_intent });
         for (const [i, it] of items.entries()) {
           await apply(`stripe_${s.id}_${i}`, it.kind, it.id, it.amount, `${LABEL[it.kind] ?? "Payment"} (paid online)`,
-            { session: s.id, payment_intent: s.payment_intent });
+            { session: s.id, payment_intent: s.payment_intent, ...live, ...card });
         }
       } else if (s.mode === "subscription" && s.metadata?.member_id) {
         await admin.rpc("patch_item", {
@@ -72,7 +95,8 @@ async function handle(event: Stripe.Event) {
       const inv = event.data.object as Stripe.Invoice;
       if (!inv.amount_paid) return;  // $0 trial invoice
       const amount = inv.amount_paid / 100;
-      const ref = { invoice: inv.id, number: inv.number, url: inv.hosted_invoice_url };
+      const ref = { invoice: inv.id, number: inv.number, url: inv.hosted_invoice_url, ...live,
+        ...(await cardOf({ charge: (inv as any).charge, payment_intent: (inv as any).payment_intent })) };
       const subId = typeof inv.subscription === "string" ? inv.subscription : inv.subscription?.id;
       if (subId) {
         const memberId = inv.subscription_details?.metadata?.member_id ?? await memberIdFor(subId);

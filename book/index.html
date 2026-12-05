@@ -515,6 +515,11 @@ function charge(type, desc, amount, method, ref) {
 const refundedOf = t => r2(S.txns.filter(x => x.refundOf === t.id).reduce((a, x) => a - x.amount, 0));
 // Card payments made online are refunded through Stripe (the 'stripe-api' function records the refund
 // and lowers what the item shows as paid); desk payments are only recorded here.
+// Stripe test-mode (sandbox) payments: shown with a Test label and left out of the owner's totals.
+const isTestTxn = t => !!(t.test || (t.stripe && t.stripe.livemode === false) || String(t.id).includes('JMemBrOH6j'));
+const cardTxt = t => { if (t.method !== 'card') return 'Cash/desk'; const c = (t.stripe && t.stripe.card) || {};
+  const num = c.last4 ? `${c.brand ? c.brand[0].toUpperCase() + c.brand.slice(1) : 'Card'} •••• ${c.last4}` : '';
+  return c.wallet ? `${c.wallet.replace('_', ' ')}${num ? ' · ' + num : ''}` : num || (c.type === 'link' ? 'Link' : 'Card'); };
 const isCardOnline = t => LIVE && STRIPE_ON && String(t.id).startsWith('stripe_') && t.amount > 0;
 let REFUNDQ = [];
 function refundTxn(t, amt, why) {
@@ -1285,7 +1290,7 @@ function ownerPayments() {
     ${dues.map(d => `<tr><td>${esc(d.who)}</td><td>${esc(d.what)}</td><td class="num">${money(d.amt)}</td><td><div class="row" style="gap:6px"><button class="btn sm" data-act="payDue" data-kind="${d.kind}" data-id="${d.id}">Mark paid</button>${!onlineReady() || d.autopay ? '' : d.inv && d.inv.status === 'sent'
       ? `<a class="btn sm" href="${esc(d.inv.url)}" target="_blank" rel="noopener">Invoice ${esc(d.inv.number || '')} sent ↗</a>`
       : `<button class="btn sm" data-act="stripeInvoice" data-kind="${d.kind}" data-id="${d.id}">Email invoice</button>`}</div></td></tr>`).join('') || '<tr><td colspan="4" class="muted">Nothing due.</td></tr>'}</table></div>`;
-  const sum = f => r2(S.txns.filter(f).reduce((a, x) => a + x.amount, 0));
+  const sum = f => r2(S.txns.filter(x => !isTestTxn(x) && f(x)).reduce((a, x) => a + x.amount, 0));
   const list = [...S.txns].sort((a, b) => b.at.localeCompare(a.at));
   const TL = { rental: 'Court rental', class: 'Class', membership: 'Membership', dropin: 'Day pass', trainer: 'Trainer package', refund: 'Refund', adjustment: 'Adjustment' };
   return `<div class="stack"><h2>Payments</h2>
@@ -1296,7 +1301,7 @@ function ownerPayments() {
     ${dueHTML}<h3>All payments</h3>
     <div class="card tbl" style="padding:0"><table><tr><th>When</th><th>Type</th><th>Description</th><th>Method</th><th class="num">Amount</th><th></th></tr>
     ${list.map(x => { const left = x.amount > 0 ? r2(x.amount - refundedOf(x)) : 0;
-      return `<tr><td class="small">${new Date(x.at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</td><td>${TL[x.type] || x.type}</td><td>${esc(x.desc)}</td><td class="small">${x.method === 'card' ? 'Card' : 'Cash/desk'}</td>
+      return `<tr><td class="small">${new Date(x.at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</td><td>${TL[x.type] || x.type}</td><td>${isTestTxn(x) ? '<span class="pill warn">Test</span> ' : ''}${esc(x.desc)}</td><td class="small">${cardTxt(x)}</td>
       <td class="num" style="color:${x.amount < 0 ? 'var(--danger)' : 'inherit'}">${money(x.amount)}</td><td>${x.amount > 0 ? (left > 0 ? askBtn('tx' + x.id, `Refund ${money(left)}`, 'refundTx', `data-id="${x.id}"`, 'btn sm') : '<span class="pill gray">Refunded</span>') : ''}</td></tr>`; }).join('')}</table></div></div>`;
 }
 function ownerSettings() {
