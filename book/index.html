@@ -1348,8 +1348,11 @@ function sendInvoiceHTML() {
       return `<label class="field"><span>Date</span>${dateInp('UI.si.rdate')}</label>
       <div class="field"><span>Courts</span>${resTog('UI.si.rres')}</div>
       <div class="field"><span>Time</span><div class="row">${timeSel('UI.si.rstart', 0, 1410)} to ${timeSel('UI.si.rend', 30, 1440)}</div></div>
-      ${x.ok ? linesHTML(x.q.lines, x.total, x.ov != null ? `<div><span>Price set by owner</span><span class="num">${money(x.ov)}</span></div>` : '') : '<p class="small muted" style="margin:0">Pick at least one half court and an end time after the start.</p>'}
-      <label class="field"><span>Or set the total $ (optional)</span><input type="number" min="0" step="0.01" ${bind('UI.si.rtotal', true)} data-num value="${esc(f.rtotal)}"></label>
+      ${x.ok ? linesHTML(x.q.lines, x.q.total) : '<p class="small muted" style="margin:0">Pick at least one half court and an end time after the start.</p>'}
+      <label class="field"><span>Invoice total $</span><input type="number" min="0" step="0.01" ${bind('UI.si.rtotal', true)} data-num value="${esc(x.ov != null ? x.ov : x.q.total)}"></label>
+      <p class="small muted" style="margin:0">${x.ov != null && x.ov !== x.q.total
+        ? `You changed the price. Suggested from your rates: ${money(x.q.total)}. <button class="linkbtn" data-act="siSuggested">Use ${money(x.q.total)}</button>`
+        : 'Filled in with the suggested price from your court rates. Change it if you agreed on a different price.'}</p>
       ${x.c ? `<div class="err">That time overlaps the ${esc(describe(x.c))}.</div>` : ''}`; })() : ''}
     <label class="field"><span>Customer</span><select ${bind('UI.si.cust')}><option value="">New customer (type their details below)</option>${users.map(u => `<option value="${esc(u.id)}"${f.cust === u.id ? ' selected' : ''}>${esc(u.name)} · ${esc(u.email)}</option>`).join('')}</select></label>
     ${cu ? '' : `<div class="fields">${txt('UI.si.name', 'Customer name')}${txt('UI.si.email', 'Email (the invoice goes here)', 'email')}${txt('UI.si.phone', 'Phone (optional)', 'tel')}</div>`}
@@ -1656,6 +1659,7 @@ const ACT = {
       await loadRemote(); UI.flash = `Invoice ${r.number || ''} emailed. It will show as paid here when the customer pays it.`;
     } catch (e) { UI.flash = e.message; }
   },
+  siSuggested() { UI.si.rtotal = ''; },
   async sendInvoice() {
     const f = UI.si; f.err = '';
     if (!isOwner() || f.busy) return;
