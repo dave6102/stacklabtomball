@@ -1119,7 +1119,7 @@ function resPanel(p) {
     priceUI = `${linesHTML(q.lines, fin, ov != null ? `<div><span>Price override</span><span class="num">${money(ov)}</span></div>` : disc ? `<div><span>Discount ${disc}%</span><span class="num">−${money(q.total - fin)}</span></div>` : '')}
       <div class="row"><label class="field"><span>Discount %</span><input type="number" min="0" max="100" ${bind('UI.panel.draft.discount', true)} data-num value="${esc(d.discount)}"></label>
       <label class="field"><span>Or set total $</span><input type="number" min="0" step="0.01" ${bind('UI.panel.draft.override', true)} data-num value="${esc(d.override)}"></label></div>
-      <label class="field"><span>Payment</span><select ${bind('UI.panel.draft.method')}><option value="card"${d.method === 'card' ? ' selected' : ''}>Charge card now</option><option value="cash"${d.method === 'cash' ? ' selected' : ''}>Paid at desk (cash/check)</option><option value="unpaid"${d.method === 'unpaid' ? ' selected' : ''}>Collect later</option></select></label>`;
+      <label class="field"><span>Payment</span><select ${bind('UI.panel.draft.method')}><option value="card"${d.method === 'card' ? ' selected' : ''}>Charge card now</option><option value="cash"${d.method === 'cash' ? ' selected' : ''}>Paid at desk (cash/check)</option><option value="unpaid"${d.method === 'unpaid' ? ' selected' : ''}>Collect later</option>${onlineReady() ? `<option value="invoice"${d.method === 'invoice' ? ' selected' : ''}>Email an invoice with a pay link</option>` : ''}</select></label>`;
   } else {
     const diff = r2(q.total - r.total);
     priceUI = `<p style="margin:0">Booked at <b>${money(r.total)}</b>; ${money(r.paid)} paid.</p>
@@ -1286,9 +1286,18 @@ function duesList() {
 /* Owner: pick a product + customer, email a Stripe invoice with a pay link. The item is
    created like a desk sale (amount due), then the existing 'invoice' action bills it;
    the Stripe webhook marks it paid when the customer pays. */
-const blankSi = () => ({ product: 'drop', cust: '', name: '', email: '', phone: '', date: TODAY(), classId: '', player: '', err: '', busy: false });
+const blankSi = () => ({ product: 'res', cust: '', name: '', email: '', phone: '', date: TODAY(), classId: '', player: '',
+  rdate: TODAY(), rres: ['C1N', 'C1S'], rstart: 1080, rend: 1140, rtotal: '', err: '', busy: false });
+function siRental(f) {
+  const ok = f.rres.length && f.rend > f.rstart;
+  const q = ok ? quote(f.rdate, f.rres, f.rstart, f.rend) : { total: 0, lines: [], missing: 0 };
+  const ov = f.rtotal === '' || f.rtotal == null ? null : Number(f.rtotal);
+  const c = ok ? conflict(f.rdate, f.rres, f.rstart, f.rend) : null;
+  return { ok, q, total: ov != null ? r2(ov) : q.total, ov, c };
+}
 function siProducts() {
-  const out = [{ v: 'drop', label: `Gym-access day pass (${money(S.dropIn)})` },
+  const out = [{ v: 'res', label: 'Court rental (priced from your court rates)' },
+    { v: 'drop', label: `Gym-access day pass (${money(S.dropIn)})` },
     { v: 'mem', label: `Gym-access membership, first month (${money(S.membership)})` },
     { v: 'pkg', label: `Trainer package, ${S.trainerHours} hours (${money(S.trainerPkg)})` }];
   for (const c of S.classes) if (c.status === 'active') out.push({ v: 'class:' + c.id, label: `Class: ${c.name} (${money(c.price)})` });
@@ -1303,13 +1312,20 @@ function sendInvoiceHTML() {
     <p class="small muted" style="margin:0">Pick a product and a customer. They get an email from Stripe with a link to pay by card; it shows as paid here automatically.</p>
     <label class="field"><span>Product</span><select ${bind('UI.si.product')}>${prods.map(p => `<option value="${esc(p.v)}"${f.product === p.v ? ' selected' : ''}>${esc(p.label)}</option>`).join('')}</select></label>
     ${f.product === 'drop' ? `<label class="field"><span>Day</span>${dateInp('UI.si.date', false)}</label>` : ''}
+    ${f.product === 'res' ? (() => { const x = siRental(f);
+      return `<label class="field"><span>Date</span>${dateInp('UI.si.rdate')}</label>
+      <div class="field"><span>Courts</span>${resTog('UI.si.rres')}</div>
+      <div class="field"><span>Time</span><div class="row">${timeSel('UI.si.rstart', 0, 1410)} to ${timeSel('UI.si.rend', 30, 1440)}</div></div>
+      ${x.ok ? linesHTML(x.q.lines, x.total, x.ov != null ? `<div><span>Price set by owner</span><span class="num">${money(x.ov)}</span></div>` : '') : '<p class="small muted" style="margin:0">Pick at least one half court and an end time after the start.</p>'}
+      <label class="field"><span>Or set the total $ (optional)</span><input type="number" min="0" step="0.01" ${bind('UI.si.rtotal', true)} data-num value="${esc(f.rtotal)}"></label>
+      ${x.c ? `<div class="err">That time overlaps the ${esc(describe(x.c))}.</div>` : ''}`; })() : ''}
     <label class="field"><span>Customer</span><select ${bind('UI.si.cust')}><option value="">New customer (type their details below)</option>${users.map(u => `<option value="${esc(u.id)}"${f.cust === u.id ? ' selected' : ''}>${esc(u.name)} · ${esc(u.email)}</option>`).join('')}</select></label>
     ${cu ? '' : `<div class="fields">${txt('UI.si.name', 'Customer name')}${txt('UI.si.email', 'Email (the invoice goes here)', 'email')}${txt('UI.si.phone', 'Phone (optional)', 'tel')}</div>`}
     ${f.product.startsWith('class:') ? txt('UI.si.player', "Player's name", 'text', cu ? cu.name : '') : ''}
     ${f.product === 'pkg' && cu && !isTrainer(cu) ? '<p class="small muted" style="margin:0">Note: this customer is not an approved trainer yet. The hours only work once you make them a trainer.</p>' : ''}
     ${f.err ? `<div class="err">${esc(f.err)}</div>` : ''}
     <div><button class="btn primary" data-act="sendInvoice"${f.busy ? ' disabled' : ''}>${f.busy ? 'Sending…' : 'Email invoice'}</button></div>
-    <p class="small muted" style="margin:0">Court rentals: book the time on the calendar, then use “Email invoice” next to it under Waiting for payment.</p></div>`;
+    <p class="small muted" style="margin:0">Court rentals invoiced here are booked on the calendar right away, so the time is held while the customer pays.</p></div>`;
 }
 function ownerPayments() {
   const t = TODAY(), mo = t.slice(0, 7);
@@ -1618,7 +1634,18 @@ const ACT = {
     const linked = cu || S.users.find(u => (u.email || '').toLowerCase() === email.toLowerCase());
     const userId = linked ? linked.id : null, at = nowISO();
     let pr, what;
-    if (f.product === 'drop') {
+    if (f.product === 'res') {
+      const x = siRental(f);
+      if (!f.rres.length) return void (f.err = 'Pick at least one half court.');
+      if (f.rend <= f.rstart) return void (f.err = 'End time must be after the start time.');
+      if (!f.rdate || f.rdate < TODAY()) return void (f.err = 'Pick today or a later day.');
+      if (x.c) return void (f.err = `That time overlaps the ${describe(x.c)}.`);
+      if (!(x.total > 0)) return void (f.err = 'The total must be more than $0. Set the total above.');
+      const r = createReservation({ date: f.rdate, resources: f.rres, start: f.rstart, end: f.rend, customer: { name, email, phone },
+        total: x.total, listTotal: x.q.total, lines: x.q.lines, method: 'unpaid', note: 'Invoiced by owner', by: 'owner' });
+      r.userId = userId; pr = { kind: 'res', id: r.id };
+      what = `court rental ${r.code} (${resLabel(r.resources)}, ${fmtD(r.date)} ${fmtT(r.start)}–${fmtT(r.end)})`;
+    } else if (f.product === 'drop') {
       if (!f.date || f.date < TODAY()) return void (f.err = 'Pick today or a later day for the day pass.');
       const d = { id: uid('d'), userId, name, email, phone, date: f.date, price: S.dropIn, due: S.dropIn, by: 'owner invoice', at };
       S.dropins.push(d); pr = { kind: 'drop', id: d.id }; what = `day pass for ${fmtD(d.date)}`;
@@ -1847,7 +1874,20 @@ const ACT = {
     if (!p.id) {
       const ov = d.override === '' || d.override == null ? null : Number(d.override);
       const total = ov != null ? ov : r2(q.total * (1 - (Number(d.discount) || 0) / 100));
-      const r = createReservation({ date: d.date, resources: d.resources, start: d.start, end: d.end, customer: cust, total, listTotal: q.total, lines: q.lines, method: d.method, note: d.note, by: 'owner' });
+      const inv = d.method === 'invoice';
+      if (inv && !validEmail(cust.email)) return void (d.err = 'Enter the customer email so the invoice can be sent.');
+      if (inv && !(total > 0)) return void (d.err = 'The total must be more than $0 to send an invoice.');
+      const r = createReservation({ date: d.date, resources: d.resources, start: d.start, end: d.end, customer: cust, total, listTotal: q.total, lines: q.lines, method: inv ? 'unpaid' : d.method, note: d.note, by: 'owner' });
+      const linked = cust.email && S.users.find(u => (u.email || '').toLowerCase() === cust.email.toLowerCase()); if (linked) r.userId = linked.id;
+      if (inv) {
+        UI.oc.date = r.date; openItem('res', r.id, r.date); UI.flash = `Created ${r.code}. Sending the invoice…`;
+        return save().then(async err => {
+          if (err) return;
+          try { const x = await stripeGo('invoice', { kind: 'res', id: r.id }); await loadRemote();
+            UI.flash = `Created ${r.code} and emailed invoice ${x.number || ''} to ${cust.email}. It will show as paid when they pay.`; }
+          catch (e) { UI.flash = `Created ${r.code}, but the invoice did not send: ${e.message} Use “Email invoice” under Payments → Waiting for payment.`; }
+        });
+      }
       if (d.notify && cust.email) notify(cust.email, `Booking confirmed: ${r.code}`, `${resLabel(r.resources)}, ${fmtD(r.date)}, ${fmtT(r.start)}–${fmtT(r.end)}. ${r.paid >= r.total ? 'Paid ' + money(r.paid) : 'Amount due ' + money(r.total)}.`);
       UI.flash = `Created ${r.code} for ${cust.name}.`; UI.oc.date = r.date; openItem('res', r.id, r.date);
     } else {
