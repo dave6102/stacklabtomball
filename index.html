@@ -2,6 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<script>/* Password-reset and sign-in links can land here: send them on to the booking app. */
+if (/(type=recovery|access_token=|error_code=)/.test(location.hash) || /[?&](code|token_hash)=/.test(location.search)) location.replace('/book/' + location.search + location.hash);</script>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>STACKLAB TOMBALL | Basketball. Built Here.</title>
 <meta name="description" content="StackLab Tomball — basketball court rentals, classes, and gym access for private training at 18618 FM 2920 in Tomball, Texas.">

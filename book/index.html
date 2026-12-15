@@ -263,6 +263,10 @@ const STRIPE_RET = (() => { try { const v = new URLSearchParams(location.search)
 // Shared database (Supabase). With url blank the site runs as a single-browser demo.
 const SB = { url: 'https://molsqfcnyybjozljiwqn.supabase.co', key: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1vbHNxZmNueXliam96bGppd3FuIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQ0NDg3NTYsImV4cCI6MjExMDAyNDc1Nn0.JHlmtsVKgyOkaW_5Bsni5CJyWzxAXclbcqlRKyJs1h8' };
 const RECOVERY = /type=recovery/.test(location.hash);
+// A reset link that is expired or already used comes back as #error=...&error_description=...
+const AUTH_ERR = (() => { try { const h = new URLSearchParams(location.hash.slice(1)); return h.get('error_code') || h.get('error') ? (h.get('error_code') || h.get('error')) : null; } catch (e) { return null; } })();
+// Where reset emails send people back to: always the live booking page.
+const RESET_URL = location.origin + '/book/';
 const LIVE = !!SB.url;
 const DB = LIVE && window.supabase ? window.supabase.createClient(SB.url, SB.key) : null;
 const KEY = 'stacklab-demo-v1', SKEY = 'stacklab-session-v1';
@@ -398,7 +402,12 @@ async function startLive() {
   DB.auth.onAuthStateChange(ev => { if (ev === 'PASSWORD_RECOVERY') { UI.view = 'customer'; UI.ctab = 'newpw'; render(); } });
   try { await refreshSession(); await loadRemote(); READY = true; }
   catch (e) { console.error(e); UI.fatal = 'Could not load the booking system. Please reload the page in a minute.'; }
-  if (RECOVERY) { UI.view = 'customer'; UI.ctab = 'newpw'; }
+  if (RECOVERY && SESSION) { UI.view = 'customer'; UI.ctab = 'newpw'; }
+  else if (RECOVERY || AUTH_ERR) {
+    UI.view = 'customer'; UI.ctab = 'forgot';
+    UI.notice = 'That password-reset link has expired or was already used. Enter your email below and we will send you a new one.';
+    history.replaceState(null, '', location.pathname);
+  }
   if (STRIPE_RET && READY) {
     UI.view = 'customer'; UI.ctab = 'pay';
     UI.flash = { paid: 'Thank you, your payment went through. It will show as paid here within a minute.',
@@ -712,8 +721,18 @@ function custLogin() {
     ${f.err ? `<div class="err">${esc(f.err)}</div>` : ''}
     <div><button class="btn primary" data-act="doLogin">Log in</button></div>
     <p class="small muted" style="margin:0">New here? <button class="linkbtn" data-act="goAuth" data-val="signup" data-after="${esc(UI.after || '')}">Create an account</button></p>
-    ${LIVE ? `<p class="small muted" style="margin:0">Forgot your password? Type your email above, then <button class="linkbtn" data-act="forgotPw">email me a reset link</button>.</p>`
+    ${LIVE ? `<p style="margin:0"><button class="linkbtn" data-act="goForgot"><b>Forgot your password?</b></button> <span class="small muted">We'll email you a link to set a new one.</span></p>`
       : `<p class="small muted" style="margin:0">Forgot your password? Ask at the front desk. Staff can give you a temporary password, then you can change it under My account.</p>`}</section>`;
+}
+function custForgot() {
+  const f = UI.auth;
+  return `<section class="card stack narrow"><h2>Reset your password</h2>
+    ${UI.notice ? `<div class="flash">${esc(UI.notice)}</div>` : ''}
+    <p style="margin:0">Enter the email you signed up with. We'll send a link; open it on this device to choose a new password.</p>
+    ${txt('UI.auth.id', 'Email', 'email')}
+    ${f.err ? `<div class="err">${esc(f.err)}</div>` : ''}
+    <div><button class="btn primary" data-act="forgotPw">Email me a reset link</button></div>
+    <p class="small muted" style="margin:0">No email after a few minutes? Check spam or junk, then try again. Remembered it? <button class="linkbtn" data-act="goAuth" data-val="login">Back to log in</button></p></section>`;
 }
 function custNewPw() {
   const f = UI.pwc;
@@ -1381,7 +1400,7 @@ function render() {
     if (UI.ctab === 'account' && !u) { UI.ctab = 'login'; UI.after = 'account'; }
     if (UI.ctab === 'checkout' && !u) UI.ctab = 'login';
     if (UI.ctab === 'pay' && !u) { UI.ctab = 'login'; UI.after = 'pay'; }
-    body = (UI.flash ? `<div class="flash" style="margin-bottom:12px"><span>${esc(UI.flash)}</span><button class="btn sm" data-act="unflash">OK</button></div>` : '') + { newpw: custNewPw, pay: custPay, policies: custPolicies, book: custBook, avail: custAvail, classes: custClasses, opengym: custOpenGym, account: custMine, login: custLogin, signup: custSignup, checkout: custCheckout, trainer: custTrainer }[UI.ctab]();
+    body = (UI.flash ? `<div class="flash" style="margin-bottom:12px"><span>${esc(UI.flash)}</span><button class="btn sm" data-act="unflash">OK</button></div>` : '') + { newpw: custNewPw, forgot: custForgot, pay: custPay, policies: custPolicies, book: custBook, avail: custAvail, classes: custClasses, opengym: custOpenGym, account: custMine, login: custLogin, signup: custSignup, checkout: custCheckout, trainer: custTrainer }[UI.ctab]();
   } else {
     const main = { calendar: ownerCalendar, reservations: ownerReservations, customers: ownerCustomers, pricing: ownerPricing, classes: ownerClasses, members: ownerMembers, payments: ownerPayments, settings: ownerSettings }[UI.otab]();
     const p = UI.panel;
@@ -1693,11 +1712,15 @@ const ACT = {
     u.salt = newSalt(); u.hash = hashPw(f.n1, u.salt); u.tempPw = false;
     UI.pwc = blankPwc(); UI.pwc.ok = 'Password changed.'; save();
   },
+  goForgot() { UI.ctab = 'forgot'; UI.notice = ''; UI.auth.err = ''; UI.auth.pw = ''; window.scrollTo(0, 0); },
   forgotPw() {
     const f = UI.auth, email = f.id.trim(); f.err = ''; UI.notice = '';
-    if (!validEmail(email)) return void (f.err = 'Type your account email in the Email box first.');
-    return DB.auth.resetPasswordForEmail(email, { redirectTo: location.origin + '/book/' }).then(({ error }) => {
-      if (error) f.err = error.message; else UI.notice = `If ${email} has an account, a reset link is on its way. Check your inbox.`;
+    if (!validEmail(email)) return void (f.err = 'Enter the email address for your account.');
+    return DB.auth.resetPasswordForEmail(email, { redirectTo: RESET_URL }).then(({ error }) => {
+      if (error) f.err = /rate|seconds|too many/i.test(error.message)
+        ? 'A reset email was just sent. Please wait a minute before asking for another one, and check your spam folder.'
+        : `Could not send the reset email (${error.message}). Please try again in a minute.`;
+      else UI.notice = `If ${email} has a StackLab account, a reset link is on its way. Check your inbox (and spam).`;
     });
   },
   setNewPw() {
@@ -1712,11 +1735,11 @@ const ACT = {
     });
   },
   ownerPw() {
-    return DB.auth.resetPasswordForEmail(SESSION.email, { redirectTo: location.origin + '/book/' }).then(({ error }) => { UI.flash = error ? error.message : `Reset link sent to ${SESSION.email}.`; });
+    return DB.auth.resetPasswordForEmail(SESSION.email, { redirectTo: RESET_URL }).then(({ error }) => { UI.flash = error ? error.message : `Reset link sent to ${SESSION.email}.`; });
   },
   resetPw(a) {
     if (LIVE) { const u = S.users.find(x => x.id === a.dataset.id); UI.confirm = null;
-      return DB.auth.resetPasswordForEmail(u.email, { redirectTo: location.origin + '/book/' }).then(({ error }) => { UI.flash = error ? error.message : `Sent a password-reset email to ${u.email}.`; }); }
+      return DB.auth.resetPasswordForEmail(u.email, { redirectTo: RESET_URL }).then(({ error }) => { UI.flash = error ? error.message : `Sent a password-reset email to ${u.email}.`; }); }
     const u = S.users.find(x => x.id === a.dataset.id), chars = 'abcdefghjkmnpqrstuvwxyz23456789';
     const temp = Array.from({ length: 8 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
     u.salt = newSalt(); u.hash = hashPw(temp, u.salt); u.tempPw = true;
