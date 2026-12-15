@@ -1090,6 +1090,19 @@ function ownerCalendar() {
     <div class="card" style="padding:0;overflow:hidden"><div class="calhead"><div></div>${RES.map(r => `<div>${r.name}</div>`).join('')}</div>
       <div class="cal" id="cal">${g}</div></div></div>`;
 }
+/* Owner: change when a block applies (its date, or a weekly series' start date, end date and days). */
+function blkPanel(p) {
+  const b = find('blocks', p.id), d = p.draft;
+  if (!b) return `<div class="row"><h3>Not found</h3><button class="btn sm x" data-act="closePanel">Close</button></div>`;
+  return `<div class="row"><h3>Edit dates</h3><button class="btn sm x" data-act="closePanel">Close</button></div>
+    <p class="small muted" style="margin:0">${esc(b.reason || 'Blocked time')} · ${resLabel(b.resources)} · ${fmtT(b.start)}–${fmtT(b.end)}</p>
+    <label class="field"><span>${d.repeat ? 'Starts on' : 'Date'}</span>${dateInp('UI.panel.draft.date', false)}</label>
+    <label class="check"><input type="checkbox" ${bind('UI.panel.draft.repeat', true)} ${d.repeat ? 'checked' : ''}> Repeat every week</label>
+    ${d.repeat ? `<div class="field"><span>On</span>${dayTog('UI.panel.draft.days')}</div><label class="field"><span>Until (leave empty for no end)</span>${dateInp('UI.panel.draft.until', false)}</label>` : ''}
+    ${d.err ? `<div class="err">${esc(d.err)}</div>` : ''}
+    <div class="row"><button class="btn primary" data-act="saveBlockDates">Save dates</button><button class="btn" data-act="backToBlock">Back</button></div>
+    <p class="small muted" style="margin:0">Dates that already have a booking or class in this space are skipped automatically.</p>`;
+}
 function itemPanel(p) {
   const it = itemsOn(p.date).find(i => i.kind === p.kind && i.id === p.id);
   const head = (t) => `<div class="row"><h3>${t}</h3><button class="btn sm x" data-act="closePanel">Close</button></div>`;
@@ -1104,7 +1117,7 @@ function itemPanel(p) {
   if (p.kind === 'block') { const b = it.ref;
     return head('Blocked time') + `<dl class="kv"><dt>Reason</dt><dd>${esc(b.reason || '—')}</dd><dt>Space</dt><dd>${resLabel(b.resources)}</dd><dt>Time</dt><dd>${fmtT(b.start)}–${fmtT(b.end)}</dd>
       <dt>Repeats</dt><dd>${b.repeat ? `Every ${b.repeat.days.map(d => DAYS[d]).join(', ')} from ${fmtD(b.repeat.from)}${b.repeat.until ? ' to ' + fmtD(b.repeat.until) : ', no end date'}` : 'No (this date only)'}</dd></dl>
-      <div class="row">${b.repeat ? `<button class="btn primary" data-act="unblockOne" data-id="${b.id}">Unblock ${fmtD(p.date)} only</button>${askBtn('series' + b.id, 'Delete whole series', 'unblockAll', `data-id="${b.id}"`)}` : `<button class="btn primary" data-act="unblockAll" data-id="${b.id}">Unblock</button>`}</div>`; }
+      <div class="row"><button class="btn" data-act="editBlock" data-id="${b.id}">Edit dates</button>${b.repeat ? `<button class="btn primary" data-act="unblockOne" data-id="${b.id}">Unblock ${fmtD(p.date)} only</button>${askBtn('series' + b.id, 'Delete whole series', 'unblockAll', `data-id="${b.id}"`)}` : `<button class="btn primary" data-act="unblockAll" data-id="${b.id}">Unblock</button>`}</div>`; }
   const c = it.ref;
   return head('Class session') + `<dl class="kv"><dt>Class</dt><dd>${esc(c.name)}</dd><dt>Schedule</dt><dd>${classSchedule(c)}</dd><dt>Space</dt><dd>${resLabel(c.resources)}</dd><dt>Enrolled</dt><dd>${enrolled(c)} of ${c.capacity}</dd></dl>
     <div class="row"><button class="btn" data-act="goClass" data-id="${c.id}">Open class & roster</button>${askBtn('sess' + c.id, `Cancel ${fmtD(p.date)} session`, 'cancelSession', `data-id="${c.id}"`)}</div>
@@ -1404,7 +1417,7 @@ function render() {
   } else {
     const main = { calendar: ownerCalendar, reservations: ownerReservations, customers: ownerCustomers, pricing: ownerPricing, classes: ownerClasses, members: ownerMembers, payments: ownerPayments, settings: ownerSettings }[UI.otab]();
     const p = UI.panel;
-    const panel = p ? `<aside class="panel" aria-label="Details">${{ sel: selPanel, item: itemPanel, res: resPanel, cancel: cancelPanel, cls: classPanel }[p.type](p)}</aside>` : '';
+    const panel = p ? `<aside class="panel" aria-label="Details">${{ sel: selPanel, item: itemPanel, blk: blkPanel, res: resPanel, cancel: cancelPanel, cls: classPanel }[p.type](p)}</aside>` : '';
     body = `${UI.flash ? `<div class="flash" style="margin-bottom:12px"><span>${esc(UI.flash)}</span><button class="btn sm" data-act="unflash">OK</button></div>` : ''}<div class="owner${p ? ' has-panel' : ''}"><div style="min-width:0">${main}</div>${panel}</div>`;
   }
   app.innerHTML = `<div class="demo"><div class="wrap"><b>${LIVE ? 'Online booking is new' : 'Preview: online booking is not live yet'}</b>
@@ -1880,6 +1893,41 @@ const ACT = {
     UI.panel = null; UI.oc.sel = null; save();
   },
   unblockOne(a) { const b = find('blocks', a.dataset.id); b.except = [...(b.except || []), UI.panel.date]; UI.flash = `Unblocked ${fmtD(UI.panel.date)}. The rest of the series stays.`; UI.panel = null; save(); },
+  editBlock(a) {
+    const b = find('blocks', a.dataset.id); if (!b) return;
+    UI.panel = { type: 'blk', id: b.id, date: UI.panel ? UI.panel.date : UI.oc.date, draft: {
+      date: b.repeat ? b.repeat.from : b.date, repeat: !!b.repeat, days: b.repeat ? [...b.repeat.days] : [dow(b.date)],
+      until: b.repeat ? b.repeat.until || '' : '', err: '' } };
+  },
+  backToBlock() { const p = UI.panel; UI.panel = { type: 'item', kind: 'block', id: p.id, date: p.date }; },
+  saveBlockDates() {
+    const p = UI.panel, d = p.draft, b = find('blocks', p.id); d.err = '';
+    if (!b) return;
+    if (!d.date) return void (d.err = d.repeat ? 'Pick the start date.' : 'Pick a date.');
+    let msg;
+    if (!d.repeat) {
+      const c = conflict(d.date, b.resources, b.start, b.end, { ignoreBlocks: true });
+      if (c) return void (d.err = `${fmtD(d.date)} has a ${describe(c)} in that space. Cancel or move it first.`);
+      b.date = d.date; delete b.repeat; delete b.except;
+      msg = `Now blocks ${fmtD(d.date)} only.`;
+    } else {
+      if (!d.days.length) return void (d.err = 'Pick at least one day of the week.');
+      if (d.until && d.until < d.date) return void (d.err = 'The end date must be on or after the start date.');
+      const days = [...d.days].sort();
+      const dates = blockDates({ date: d.date, days, until: d.until });
+      // keep dates the owner already unblocked; skip new dates that already have a booking or class
+      const kept = (b.except || []).filter(x => dates.includes(x));
+      const skipped = dates.filter(x => !kept.includes(x) && conflict(x, b.resources, b.start, b.end, { ignoreBlocks: true }));
+      delete b.date; b.repeat = { days, from: d.date, until: d.until || '' }; b.except = [...kept, ...skipped].sort();
+      msg = `Now blocks every ${days.map(x => DAYS[x]).join(', ')} from ${fmtD(d.date)}${d.until ? ' to ' + fmtD(d.until) : ', no end date'}`
+        + (skipped.length ? `. Skipped ${skipped.length} date(s) that already have bookings: ${skipped.slice(0, 4).map(x => fmtD(x)).join(', ')}${skipped.length > 4 ? '…' : ''}.` : '.');
+    }
+    UI.flash = `${b.reason || 'Block'}: ${msg}`;
+    // show the first date the block now covers
+    const first = b.repeat ? blockDates({ date: d.date, days: b.repeat.days, until: d.until }).find(x => !b.except.includes(x)) : d.date;
+    if (first) { UI.oc.date = first; UI.panel = { type: 'item', kind: 'block', id: b.id, date: first }; } else UI.panel = null;
+    save();
+  },
   unblockAll(a) { S.blocks = S.blocks.filter(b => b.id !== a.dataset.id); UI.flash = 'Unblocked.'; UI.panel = null; UI.confirm = null; save(); },
   selToRes() { const d = UI.panel.draft; UI.panel = { type: 'res', id: null, draft: emptyRes({ date: d.date, resources: [...d.resources], start: d.start, end: d.end }) }; },
   newRes() { UI.otab = 'calendar'; UI.panel = { type: 'res', id: null, draft: emptyRes() }; },
