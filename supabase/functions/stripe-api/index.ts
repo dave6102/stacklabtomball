@@ -40,6 +40,28 @@ const r2 = (n: number) => Math.round(n * 100) / 100;
 
 type Item = { kind: string; id: string; row: any; amount: number; label: string; email: string; name: string };
 
+// ---- invoice / checkout wording: every line says what, when and where ----
+const CONTACT = "info@stacklabtomball.com";
+const AREA: Record<string, string> = { C1N: "East-North (NE)", C1S: "East-South (SE)", C2N: "West-North (NW)", C2S: "West-South (SW)" };
+const AREA_ORDER = ["C1N", "C1S", "C2N", "C2S"];
+const DAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const fmtDate = (iso?: string) => {
+  if (!iso) return "";
+  const d = new Date(`${iso}T12:00:00Z`);
+  return d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+};
+const fmtTime = (m?: number) => {
+  if (m == null || isNaN(Number(m))) return "";
+  const h = Math.floor(Number(m) / 60) % 24, mm = Number(m) % 60, ap = h < 12 ? "AM" : "PM", h12 = h % 12 || 12;
+  return `${h12}:${String(mm).padStart(2, "0")} ${ap}`;
+};
+const areas = (ids?: string[]) => {
+  const s = AREA_ORDER.filter((x) => (ids ?? []).includes(x));
+  if (!s.length) return "";
+  return s.length === 4 ? "Entire gym (NE, SE, NW, SW)" : `Court area${s.length > 1 ? "s" : ""}: ${s.map((x) => AREA[x]).join(", ")}`;
+};
+const join = (...parts: (string | undefined)[]) => parts.filter((x) => x && String(x).trim()).join(" · ");
+
 async function loadItem(kind: string, id: string): Promise<Item> {
   const table = TABLE[kind];
   if (!table) throw new Oops("Unknown item type.");
@@ -50,24 +72,28 @@ async function loadItem(kind: string, id: string): Promise<Item> {
   let amount = 0, label = "", email = "", name = "";
   if (kind === "res") {
     amount = d.status === "confirmed" ? r2((d.total ?? 0) - (d.paid ?? 0)) : 0;
-    label = `Court rental ${d.code ?? ""} – ${d.date}`.trim();
+    label = join(`Court rental ${d.code ?? ""}`.trim(), fmtDate(d.date), `${fmtTime(d.start)} – ${fmtTime(d.end)}`, areas(d.resources),
+      Number(d.paid) > 0 ? `balance after $${Number(d.paid).toFixed(2)} paid` : "");
     email = d.customer?.email ?? ""; name = d.customer?.name ?? "";
   } else if (kind === "reg") {
     amount = d.status === "active" ? r2(d.due ?? 0) : 0;
     const cls = await admin.from("classes").select("data").eq("id", d.classId).maybeSingle();
-    label = `Class: ${cls.data?.data?.name ?? "class"} (${d.name ?? ""})`;
+    const c = cls.data?.data ?? {};
+    label = join(`Class: ${c.name ?? "class"}`, d.name ? `player ${d.name}` : "",
+      c.days?.length ? `${c.days.map((x: number) => DAY[x]).join(" & ")} ${fmtTime(c.start)} – ${fmtTime(c.end)}` : "",
+      c.startDate ? `starts ${fmtDate(c.startDate)}` : "", areas(c.resources));
     email = d.email ?? ""; name = d.name ?? "";
   } else if (kind === "mem") {
     amount = r2(d.owed ?? 0);
-    label = "Gym-access membership";
+    label = join("Gym-access membership (monthly)", d.name, d.nextBill ? `month ending ${fmtDate(d.nextBill)}` : "");
     email = d.email ?? ""; name = d.name ?? "";
   } else if (kind === "pkg") {
     amount = d.status === "cancelled" ? 0 : r2(d.due ?? 0);
-    label = `StackLab in-house trainer package (${d.hours ?? 12} hours of half court)`;
+    label = join(`StackLab in-house trainer package: ${d.hours ?? 12} hours of half-court time`, d.name);
     email = d.email ?? ""; name = d.name ?? "";
   } else {
     amount = r2(d.due ?? 0);
-    label = `Gym-access day pass – ${d.date}`;
+    label = join("Gym-access day pass", fmtDate(d.date), d.name);
     email = d.email ?? ""; name = d.name ?? "";
   }
   return { kind, id, row: data, amount, label, email, name };
@@ -235,7 +261,9 @@ async function handle(req: Request) {
       const customer = await customerFor(email, items[0].name, items[0].row.user_id ?? undefined);
       const inv = await stripe.invoices.create({
         customer, collection_method: "send_invoice", days_until_due: 7, metadata: meta,
-        description: "StackLab Tomball, 18618 FM 2920, Tomball TX",
+        description: `StackLab Tomball, 18618 FM 2920, Tomball TX. Questions? Contact us at ${CONTACT}.`,
+        footer: `Questions about this invoice? Email ${CONTACT}. StackLab Tomball, 18618 FM 2920, Tomball TX.`,
+        custom_fields: [{ name: "Questions", value: CONTACT }],
       });
       for (const it of items) {
         await stripe.invoiceItems.create({ customer, invoice: inv.id, amount: cents(it.amount), currency: "usd", description: it.label });
