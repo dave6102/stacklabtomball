@@ -6,7 +6,7 @@
 //   checkout          { items?: [{kind,id}] }  one-time payment for bookings, classes, day passes, trainer packages
 //   membership        { id }                   monthly subscription (Stripe Billing) for a membership
 //   portal            {}                       Stripe customer portal: card on file, receipts, cancel
-//   invoice           { kind, id }             owner only: email a Stripe invoice for an amount due
+//   invoice           { kind, id } | { items }  owner only: email one Stripe invoice for one or more amounts due
 //   cancelMembership  { id }                   owner only: stop autopay at the end of the paid month
 //   refund            { txn } | { kind, id }   send a card payment back through Stripe (owner; or a
 //                                              customer right after cancelling their own booking online)
@@ -220,22 +220,34 @@ async function handle(req: Request) {
     }
 
     case "invoice": {
+      // { kind, id } for one item, or { items: [{kind,id}, ...] } for several on one invoice
+      // (e.g. a customer's court rentals on several dates). All items go to one customer email.
       if (!isOwner) throw new Oops("Owners only.", 403);
-      const it = await loadItem(String(body.kind), String(body.id));
-      if (it.amount <= 0) throw new Oops("Nothing is due on this item.");
-      if (!it.email) throw new Oops("This customer has no email address.");
-      const customer = await customerFor(it.email, it.name, it.row.user_id ?? undefined);
-      const meta = { items: encodeItems([it]) };
+      const refs = Array.isArray(body.items) && body.items.length ? body.items : [{ kind: body.kind, id: body.id }];
+      if (refs.length > 20) throw new Oops("Put at most 20 items on one invoice.");
+      const items = await Promise.all(refs.map((x: any) => loadItem(String(x.kind), String(x.id))));
+      if (items.some((i) => i.amount <= 0)) throw new Oops("Nothing is due on one of these items.");
+      const email = items[0].email;
+      if (!email) throw new Oops("This customer has no email address.");
+      if (items.some((i) => i.email.toLowerCase() !== email.toLowerCase())) throw new Oops("All items on one invoice must be for the same customer email.");
+      const meta = { items: encodeItems(items) };
+      if (meta.items.length > 500) throw new Oops("Too many items for one invoice. Split it into two.");
+      const customer = await customerFor(email, items[0].name, items[0].row.user_id ?? undefined);
       const inv = await stripe.invoices.create({
         customer, collection_method: "send_invoice", days_until_due: 7, metadata: meta,
         description: "StackLab Tomball, 18618 FM 2920, Tomball TX",
       });
-      await stripe.invoiceItems.create({ customer, invoice: inv.id, amount: cents(it.amount), currency: "usd", description: it.label });
+      for (const it of items) {
+        await stripe.invoiceItems.create({ customer, invoice: inv.id, amount: cents(it.amount), currency: "usd", description: it.label });
+      }
       await stripe.invoices.finalizeInvoice(inv.id!);
       const sent = await stripe.invoices.sendInvoice(inv.id!);
-      const invoice = { id: sent.id, number: sent.number, url: sent.hosted_invoice_url, amount: it.amount, at: new Date().toISOString(), status: "sent" };
-      await admin.rpc("patch_item", { p_kind: it.kind, p_item_id: it.id, p_patch: { invoice } });
-      return { url: sent.hosted_invoice_url, number: sent.number };
+      const at = new Date().toISOString();
+      for (const it of items) {
+        const invoice = { id: sent.id, number: sent.number, url: sent.hosted_invoice_url, amount: it.amount, at, status: "sent" };
+        await admin.rpc("patch_item", { p_kind: it.kind, p_item_id: it.id, p_patch: { invoice } });
+      }
+      return { url: sent.hosted_invoice_url, number: sent.number, count: items.length };
     }
 
     case "refund": {

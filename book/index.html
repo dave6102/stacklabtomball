@@ -1279,7 +1279,14 @@ function ownerCustomers() {
   const accPill = u => u.access === 'approved' ? '<span class="pill ok">Approved</span>' : u.access === 'pending' ? '<span class="pill warn">Pending</span>' : u.access === 'declined' ? '<span class="pill bad">Declined</span>' : '<span class="pill gray">Not applied</span>';
   const q = (UI.cq || '').toLowerCase();
   const users = S.users.filter(u => !q || (u.name + ' ' + u.username + ' ' + u.email).toLowerCase().includes(q)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const ac = UI.ac;
   return `<div class="stack"><h2>Customers</h2>
+    <div class="card stack"><h3 style="margin:0">Add a customer</h3>
+      <p class="small muted" style="margin:0">Creates a StackLab account for them. They get an email with a link to choose their own password, and they show up everywhere you pick a customer (invoices, bookings).</p>
+      <div class="fields">${txt('UI.ac.name', 'Full name')}${txt('UI.ac.email', 'Email', 'email')}${txt('UI.ac.phone', 'Phone (optional)', 'tel')}</div>
+      <label class="check"><input type="checkbox" ${bind('UI.ac.approve')} ${ac.approve ? 'checked' : ''}> Approve them for court rentals now</label>
+      ${ac.err ? `<div class="err">${esc(ac.err)}</div>` : ''}
+      <div><button class="btn primary" data-act="addCustomer"${ac.busy ? ' disabled' : ''}>${ac.busy ? 'Adding…' : 'Add customer'}</button></div></div>
     <h3>Weekly booking requests ${sreq.length ? `<span class="badge">${sreq.length}</span>` : ''}</h3>
     ${sreq.length ? `<div class="stack">${sreq.map(q => { const u = uOf(q.userId) || q; const plan = seriesPlanOf(q); const open = plan.filter(w => w.set).length;
       return `<div class="card stack"><div><h3>${esc(u.name)}</h3><p class="small muted" style="margin:2px 0 0">${esc(u.email)} · ${esc(u.phone || '')} · requested ${fmtD(q.at.slice(0, 10))}</p></div>
@@ -1318,15 +1325,22 @@ function duesList() {
 /* Owner: pick a product + customer, email a Stripe invoice with a pay link. The item is
    created like a desk sale (amount due), then the existing 'invoice' action bills it;
    the Stripe webhook marks it paid when the customer pays. */
+// Several dates on one invoice needs the updated stripe-api function (invoice with items). Flip on once deployed.
+const MULTI_INVOICE = false;
+const blankSlot = (o = {}) => ({ rdate: TODAY(), rres: ['C1N', 'C1S'], rstart: 1080, rend: 1140, rtotal: '', ...o });
 const blankSi = () => ({ product: 'res', cust: '', name: '', email: '', phone: '', date: TODAY(), classId: '', player: '',
-  rdate: TODAY(), rres: ['C1N', 'C1S'], rstart: 1080, rend: 1140, rtotal: '', err: '', busy: false });
-function siRental(f) {
+  slots: [blankSlot()], err: '', busy: false });
+// One court-rental line on an invoice: price suggested from the rates unless the owner typed one.
+function siRental(f, others = []) {
   const ok = f.rres.length && f.rend > f.rstart;
   const q = ok ? quote(f.rdate, f.rres, f.rstart, f.rend) : { total: 0, lines: [], missing: 0 };
   const ov = f.rtotal === '' || f.rtotal == null ? null : Number(f.rtotal);
+  // clashes with the calendar, or with another line on this same invoice
   const c = ok ? conflict(f.rdate, f.rres, f.rstart, f.rend) : null;
-  return { ok, q, total: ov != null ? r2(ov) : q.total, ov, c };
+  const dup = ok && !c ? others.find(o => o.rdate === f.rdate && o.rstart < f.rend && f.rstart < o.rend && o.rres.some(r => f.rres.includes(r))) : null;
+  return { ok, q, total: ov != null ? r2(ov) : q.total, ov, c, dup };
 }
+const siSlots = f => f.slots.map((s, i) => ({ s, i, x: siRental(s, f.slots.slice(0, i)) }));
 function siProducts() {
   const out = [{ v: 'res', label: 'Court rental (priced from your court rates)' },
     { v: 'drop', label: `Gym-access day pass (${money(S.dropIn)})` },
@@ -1344,16 +1358,21 @@ function sendInvoiceHTML() {
     <p class="small muted" style="margin:0">Pick a product and a customer. They get an email from Stripe with a link to pay by card; it shows as paid here automatically.</p>
     <label class="field"><span>Product</span><select ${bind('UI.si.product')}>${prods.map(p => `<option value="${esc(p.v)}"${f.product === p.v ? ' selected' : ''}>${esc(p.label)}</option>`).join('')}</select></label>
     ${f.product === 'drop' ? `<label class="field"><span>Day</span>${dateInp('UI.si.date', false)}</label>` : ''}
-    ${f.product === 'res' ? (() => { const x = siRental(f);
-      return `<label class="field"><span>Date</span>${dateInp('UI.si.rdate')}</label>
-      <div class="field"><span>Courts</span>${resTog('UI.si.rres')}</div>
-      <div class="field"><span>Time</span><div class="row">${timeSel('UI.si.rstart', 0, 1410)} to ${timeSel('UI.si.rend', 30, 1440)}</div></div>
-      ${x.ok ? linesHTML(x.q.lines, x.q.total) : '<p class="small muted" style="margin:0">Pick at least one half court and an end time after the start.</p>'}
-      <label class="field"><span>Invoice total $</span><input type="number" min="0" step="0.01" ${bind('UI.si.rtotal', true)} data-num value="${esc(x.ov != null ? x.ov : x.q.total)}"></label>
-      <p class="small muted" style="margin:0">${x.ov != null && x.ov !== x.q.total
-        ? `You changed the price. Suggested from your rates: ${money(x.q.total)}. <button class="linkbtn" data-act="siSuggested">Use ${money(x.q.total)}</button>`
-        : 'Filled in with the suggested price from your court rates. Change it if you agreed on a different price.'}</p>
-      ${x.c ? `<div class="err">That time overlaps the ${esc(describe(x.c))}.</div>` : ''}`; })() : ''}
+    ${f.product === 'res' ? (() => { const all = siSlots(f), many = all.length > 1;
+      return all.map(({ s, i, x }) => { const P = `UI.si.slots.${i}`;
+        return `<div class="card stack" style="padding:12px;gap:8px">
+        <div class="row"><b style="flex:1">${many ? `Date ${i + 1}` : 'Date and time'}</b>${many ? `<button class="btn sm" data-act="siDelSlot" data-val="${i}">Remove</button>` : ''}</div>
+        <label class="field"><span>Date</span>${dateInp(P + '.rdate')}</label>
+        <div class="field"><span>Courts</span>${resTog(P + '.rres')}</div>
+        <div class="field"><span>Time</span><div class="row">${timeSel(P + '.rstart', 0, 1410)} to ${timeSel(P + '.rend', 30, 1440)}</div></div>
+        ${x.ok ? linesHTML(x.q.lines, x.q.total) : '<p class="small muted" style="margin:0">Pick at least one half court and an end time after the start.</p>'}
+        <label class="field"><span>Price for this date $</span><input type="number" min="0" step="0.01" ${bind(P + '.rtotal', true)} data-num value="${esc(x.ov != null ? x.ov : x.q.total)}"></label>
+        <p class="small muted" style="margin:0">${x.ov != null && x.ov !== x.q.total
+          ? `You changed the price. Suggested from your rates: ${money(x.q.total)}. <button class="linkbtn" data-act="siSuggested" data-val="${i}">Use ${money(x.q.total)}</button>`
+          : 'Filled in with the suggested price from your court rates. Change it if you agreed on a different price.'}</p>
+        ${x.c ? `<div class="err">${fmtD(s.rdate)}: that time overlaps the ${esc(describe(x.c))}.</div>` : x.dup ? '<div class="err">This overlaps another date on this invoice.</div>' : ''}</div>`; }).join('')
+      + `<div class="row">${MULTI_INVOICE ? '<button class="btn" data-act="siAddSlot">+ Add another date / time</button>' : ''}${many ? `<span style="flex:1"></span><b>Invoice total: ${money(all.reduce((a, { x }) => a + x.total, 0))}</b>` : ''}</div>
+        ${MULTI_INVOICE ? '<p class="small muted" style="margin:0">“Add another” copies the last line one week later; change the date, courts or time as needed. Everything goes on one invoice.</p>' : ''}`; })() : ''}
     <label class="field"><span>Customer</span><select ${bind('UI.si.cust')}><option value="">New customer (type their details below)</option>${users.map(u => `<option value="${esc(u.id)}"${f.cust === u.id ? ' selected' : ''}>${esc(u.name)} · ${esc(u.email)}</option>`).join('')}</select></label>
     ${cu ? '' : `<div class="fields">${txt('UI.si.name', 'Customer name')}${txt('UI.si.email', 'Email (the invoice goes here)', 'email')}${txt('UI.si.phone', 'Phone (optional)', 'tel')}</div>`}
     ${f.product.startsWith('class:') ? txt('UI.si.player', "Player's name", 'text', cu ? cu.name : '') : ''}
@@ -1659,7 +1678,48 @@ const ACT = {
       await loadRemote(); UI.flash = `Invoice ${r.number || ''} emailed. It will show as paid here when the customer pays it.`;
     } catch (e) { UI.flash = e.message; }
   },
-  siSuggested() { UI.si.rtotal = ''; },
+  // Owner adds a customer account. Customers add only themselves (Create an account).
+  async addCustomer() {
+    const f = UI.ac; f.err = '';
+    if (!isOwner() || f.busy) return;
+    const name = f.name.trim(), email = f.email.trim(), phone = f.phone.trim();
+    if (!name) return void (f.err = 'Enter their full name.');
+    if (!validEmail(email)) return void (f.err = 'Enter a valid email address.');
+    if (S.users.some(x => (x.email || '').toLowerCase() === email.toLowerCase())) return void (f.err = 'There is already an account with that email.');
+    // username from the email, made unique
+    const base = (email.split('@')[0].replace(/[^A-Za-z0-9_.-]/g, '') || 'player').slice(0, 24).padEnd(3, '0');
+    const taken = async u => S.users.some(x => x.username.toLowerCase() === u.toLowerCase()) || (LIVE && !!(await DB.rpc('username_taken', { u })).data);
+    let user = base; for (let n = 2; await taken(user); n++) user = base + n;
+    if (!LIVE) {
+      const salt = newSalt(), tmp = Math.random().toString(36).slice(2, 10);
+      S.users.push({ id: uid('u'), name, username: user, email, phone, salt, hash: hashPw(tmp, salt), tempPw: true, createdAt: nowISO(), access: f.approve ? 'approved' : 'none', waiverAt: '' });
+      UI.ac = { name: '', email: '', phone: '', approve: false, err: '', busy: false };
+      UI.flash = `Added ${name}. Temporary password: ${tmp}`; save(); return;
+    }
+    f.busy = true; render();
+    try {
+      // A separate, memory-only client signs the new account up, so the owner stays logged in here.
+      const tmpDB = window.supabase.createClient(SB.url, SB.key, { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: 'stacklab-add-customer' } });
+      const pw = Array.from(crypto.getRandomValues(new Uint8Array(18)), b => b.toString(16).padStart(2, '0')).join('');
+      const { error } = await tmpDB.auth.signUp({ email, password: pw, options: { data: { name, username: user, phone, agree: false, addedBy: 'owner' }, emailRedirectTo: RESET_URL } });
+      if (error) throw new Error(/registered|exists/i.test(error.message) ? 'There is already an account with that email.' : error.message);
+      try { await tmpDB.auth.signOut({ scope: 'local' }); } catch (e) {}
+      const r = await DB.auth.resetPasswordForEmail(email, { redirectTo: RESET_URL });
+      await loadRemote();
+      const u = S.users.find(x => (x.email || '').toLowerCase() === email.toLowerCase());
+      if (u && phone && !u.phone) u.phone = phone;
+      if (u && f.approve) u.access = 'approved';
+      if (u) await save();
+      UI.ac = { name: '', email: '', phone: '', approve: false, err: '', busy: false };
+      UI.flash = `Added ${name} (username ${user}).` + (r.error ? ` The set-your-password email did not send (${r.error.message}); use "Send reset email" next to their name.` : ` We emailed ${email} a link to choose their password.`)
+        + (u ? '' : ' Their account will appear in the list in a moment.');
+    } catch (e) { f.busy = false; f.err = e.message; }
+  },
+  siSuggested(a) { UI.si.slots[+a.dataset.val].rtotal = ''; },
+  siAddSlot() { const sl = UI.si.slots, last = sl[sl.length - 1];
+    if (sl.length >= 20) return void (UI.si.err = 'One invoice can hold up to 20 dates.');
+    sl.push(blankSlot({ rdate: addDays(last.rdate, 7), rres: [...last.rres], rstart: last.rstart, rend: last.rend, rtotal: last.rtotal })); },
+  siDelSlot(a) { UI.si.slots.splice(+a.dataset.val, 1); },
   async sendInvoice() {
     const f = UI.si; f.err = '';
     if (!isOwner() || f.busy) return;
@@ -1671,16 +1731,24 @@ const ACT = {
     const userId = linked ? linked.id : null, at = nowISO();
     let pr, what;
     if (f.product === 'res') {
-      const x = siRental(f);
-      if (!f.rres.length) return void (f.err = 'Pick at least one half court.');
-      if (f.rend <= f.rstart) return void (f.err = 'End time must be after the start time.');
-      if (!f.rdate || f.rdate < TODAY()) return void (f.err = 'Pick today or a later day.');
-      if (x.c) return void (f.err = `That time overlaps the ${describe(x.c)}.`);
-      if (!(x.total > 0)) return void (f.err = 'The total must be more than $0. Set the total above.');
-      const r = createReservation({ date: f.rdate, resources: f.rres, start: f.rstart, end: f.rend, customer: { name, email, phone },
-        total: x.total, listTotal: x.q.total, lines: x.q.lines, method: 'unpaid', note: 'Invoiced by owner', by: 'owner' });
-      r.userId = userId; pr = { kind: 'res', id: r.id };
-      what = `court rental ${r.code} (${resLabel(r.resources)}, ${fmtD(r.date)} ${fmtT(r.start)}–${fmtT(r.end)})`;
+      const all = siSlots(f), many = all.length > 1;
+      for (const { s, i, x } of all) {
+        const n = many ? `Date ${i + 1}: ` : '';
+        if (!s.rres.length) return void (f.err = n + 'Pick at least one half court.');
+        if (s.rend <= s.rstart) return void (f.err = n + 'End time must be after the start time.');
+        if (!s.rdate || s.rdate < TODAY()) return void (f.err = n + 'Pick today or a later day.');
+        if (x.c) return void (f.err = `${n}${fmtD(s.rdate)} overlaps the ${describe(x.c)}.`);
+        if (x.dup) return void (f.err = n + 'This overlaps another date on this invoice.');
+        if (!(x.total > 0)) return void (f.err = n + 'The price must be more than $0.');
+      }
+      const made = all.map(({ s, x }) => {
+        const r = createReservation({ date: s.rdate, resources: s.rres, start: s.rstart, end: s.rend, customer: { name, email, phone },
+          total: x.total, listTotal: x.q.total, lines: x.q.lines, method: 'unpaid', note: 'Invoiced by owner', by: 'owner' });
+        r.userId = userId; return r;
+      });
+      pr = made.length > 1 ? { items: made.map(r => ({ kind: 'res', id: r.id })) } : { kind: 'res', id: made[0].id };
+      what = made.length > 1 ? `${made.length} court rentals (${made.map(r => fmtD(r.date)).join(', ')})`
+        : `court rental ${made[0].code} (${resLabel(made[0].resources)}, ${fmtD(made[0].date)} ${fmtT(made[0].start)}–${fmtT(made[0].end)})`;
     } else if (f.product === 'drop') {
       if (!f.date || f.date < TODAY()) return void (f.err = 'Pick today or a later day for the day pass.');
       const d = { id: uid('d'), userId, name, email, phone, date: f.date, price: S.dropIn, due: S.dropIn, by: 'owner invoice', at };
@@ -2041,6 +2109,7 @@ const ACT = {
 };
 UI.nm = { name: '', email: '', err: '' };
 UI.si = blankSi();
+UI.ac = { name: '', email: '', phone: '', approve: false, err: '', busy: false };
 
 app.addEventListener('click', e => {
   const a = e.target.closest('[data-act]'); if (!a) return;
