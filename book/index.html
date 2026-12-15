@@ -1283,6 +1283,34 @@ function duesList() {
   for (const k of S.packages) if (k.status !== 'cancelled' && (k.due || 0) > 0) out.push({ inv: k.invoice, kind: 'pkg', id: k.id, who: k.name, what: `Trainer package (${k.hours} hours)`, amt: k.due });
   return out;
 }
+/* Owner: pick a product + customer, email a Stripe invoice with a pay link. The item is
+   created like a desk sale (amount due), then the existing 'invoice' action bills it;
+   the Stripe webhook marks it paid when the customer pays. */
+const blankSi = () => ({ product: 'drop', cust: '', name: '', email: '', phone: '', date: TODAY(), classId: '', player: '', err: '', busy: false });
+function siProducts() {
+  const out = [{ v: 'drop', label: `Gym-access day pass (${money(S.dropIn)})` },
+    { v: 'mem', label: `Gym-access membership, first month (${money(S.membership)})` },
+    { v: 'pkg', label: `Trainer package, ${S.trainerHours} hours (${money(S.trainerPkg)})` }];
+  for (const c of S.classes) if (c.status === 'active') out.push({ v: 'class:' + c.id, label: `Class: ${c.name} (${money(c.price)})` });
+  return out;
+}
+function sendInvoiceHTML() {
+  const f = UI.si, prods = siProducts();
+  if (!prods.some(p => p.v === f.product)) f.product = 'drop';
+  const users = [...S.users].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+  const cu = f.cust && S.users.find(u => u.id === f.cust);
+  return `<div class="card stack"><h3 style="margin:0">Send an invoice</h3>
+    <p class="small muted" style="margin:0">Pick a product and a customer. They get an email from Stripe with a link to pay by card; it shows as paid here automatically.</p>
+    <label class="field"><span>Product</span><select ${bind('UI.si.product')}>${prods.map(p => `<option value="${esc(p.v)}"${f.product === p.v ? ' selected' : ''}>${esc(p.label)}</option>`).join('')}</select></label>
+    ${f.product === 'drop' ? `<label class="field"><span>Day</span>${dateInp('UI.si.date', false)}</label>` : ''}
+    <label class="field"><span>Customer</span><select ${bind('UI.si.cust')}><option value="">New customer (type their details below)</option>${users.map(u => `<option value="${esc(u.id)}"${f.cust === u.id ? ' selected' : ''}>${esc(u.name)} · ${esc(u.email)}</option>`).join('')}</select></label>
+    ${cu ? '' : `<div class="fields">${txt('UI.si.name', 'Customer name')}${txt('UI.si.email', 'Email (the invoice goes here)', 'email')}${txt('UI.si.phone', 'Phone (optional)', 'tel')}</div>`}
+    ${f.product.startsWith('class:') ? txt('UI.si.player', "Player's name", 'text', cu ? cu.name : '') : ''}
+    ${f.product === 'pkg' && cu && !isTrainer(cu) ? '<p class="small muted" style="margin:0">Note: this customer is not an approved trainer yet. The hours only work once you make them a trainer.</p>' : ''}
+    ${f.err ? `<div class="err">${esc(f.err)}</div>` : ''}
+    <div><button class="btn primary" data-act="sendInvoice"${f.busy ? ' disabled' : ''}>${f.busy ? 'Sending…' : 'Email invoice'}</button></div>
+    <p class="small muted" style="margin:0">Court rentals: book the time on the calendar, then use “Email invoice” next to it under Waiting for payment.</p></div>`;
+}
 function ownerPayments() {
   const t = TODAY(), mo = t.slice(0, 7);
   const dues = duesList();
@@ -1298,7 +1326,7 @@ function ownerPayments() {
       <div class="card stat"><span class="muted small">This month (net)</span><b>${money(sum(x => x.at.slice(0, 7) === mo))}</b></div>
       <div class="card stat"><span class="muted small">Refunds this month</span><b>${money(-sum(x => x.amount < 0 && x.at.slice(0, 7) === mo))}</b></div>
       <div class="card stat"><span class="muted small">Due at desk</span><b>${money(dues.reduce((a, d) => a + d.amt, 0))}</b></div></div>
-    ${dueHTML}<h3>All payments</h3>
+    ${onlineReady() ? sendInvoiceHTML() : ''}${dueHTML}<h3>All payments</h3>
     <div class="card tbl" style="padding:0"><table><tr><th>When</th><th>Type</th><th>Description</th><th>Method</th><th class="num">Amount</th><th></th></tr>
     ${list.map(x => { const left = x.amount > 0 ? r2(x.amount - refundedOf(x)) : 0;
       return `<tr><td class="small">${new Date(x.at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</td><td>${TL[x.type] || x.type}</td><td>${isTestTxn(x) ? '<span class="pill warn">Test</span> ' : ''}${esc(x.desc)}</td><td class="small">${cardTxt(x)}</td>
@@ -1580,6 +1608,47 @@ const ACT = {
       await loadRemote(); UI.flash = `Invoice ${r.number || ''} emailed. It will show as paid here when the customer pays it.`;
     } catch (e) { UI.flash = e.message; }
   },
+  async sendInvoice() {
+    const f = UI.si; f.err = '';
+    if (!isOwner() || f.busy) return;
+    const cu = f.cust && S.users.find(u => u.id === f.cust);
+    const name = (cu ? cu.name : f.name || '').trim(), email = (cu ? cu.email : f.email || '').trim(), phone = (cu ? cu.phone || '' : f.phone || '').trim();
+    if (!name) return void (f.err = "Enter the customer's name.");
+    if (!validEmail(email)) return void (f.err = 'Enter a valid email address for the invoice.');
+    const linked = cu || S.users.find(u => (u.email || '').toLowerCase() === email.toLowerCase());
+    const userId = linked ? linked.id : null, at = nowISO();
+    let pr, what;
+    if (f.product === 'drop') {
+      if (!f.date || f.date < TODAY()) return void (f.err = 'Pick today or a later day for the day pass.');
+      const d = { id: uid('d'), userId, name, email, phone, date: f.date, price: S.dropIn, due: S.dropIn, by: 'owner invoice', at };
+      S.dropins.push(d); pr = { kind: 'drop', id: d.id }; what = `day pass for ${fmtD(d.date)}`;
+    } else if (f.product === 'mem') {
+      const t = TODAY(), m = { id: uid('m'), userId, name, email, phone, start: t, price: S.membership, status: 'active', nextBill: addMonths(t, 1), cancelledAt: '', owed: S.membership, trainer: null, by: 'owner invoice' };
+      S.members.push(m); pr = { kind: 'mem', id: m.id }; what = 'gym-access membership (first month)';
+    } else if (f.product === 'pkg') {
+      const k = { id: uid('k'), userId, name, email, phone, price: S.trainerPkg, hours: S.trainerHours, due: S.trainerPkg, paid: 0, status: 'active', by: 'owner invoice', at };
+      S.packages.push(k); pr = { kind: 'pkg', id: k.id }; what = `trainer package (${k.hours} hours)`;
+    } else {
+      const c = find('classes', f.product.slice(6));
+      if (!c || c.status !== 'active') return void (f.err = 'That class is not open for sign-ups.');
+      if (enrolled(c) >= c.capacity) return void (f.err = 'That class is full.');
+      const player = (f.player || '').trim() || name;
+      const g = { id: uid('g'), classId: c.id, userId, name: player, email, phone, status: 'active', paid: 0, due: c.price, by: 'owner invoice', at };
+      S.regs.push(g); pr = { kind: 'reg', id: g.id }; what = `${c.name} for ${player}`;
+    }
+    f.busy = true; render();
+    const err = await save();
+    if (err) { f.busy = false; f.err = friendly(err); return; }
+    try {
+      const r = await stripeGo('invoice', pr);
+      await loadRemote();
+      UI.si = blankSi();
+      UI.flash = `Invoice ${r.number || ''} for the ${what} emailed to ${email}. It will show as paid here when they pay.`;
+    } catch (e) {
+      f.busy = false;
+      f.err = `${e.message} The sale was saved; you can resend it with “Email invoice” under Waiting for payment.`;
+    }
+  },
   changePw() {
     const u = me(), f = UI.pwc; f.err = ''; f.ok = ''; if (!u) return;
     if (LIVE) return (async () => {
@@ -1856,6 +1925,7 @@ const ACT = {
   reset() { try { localStorage.removeItem(KEY); } catch (e) {} seed(); UI.panel = null; UI.confirm = null; UI.flash = 'Demo data reset.'; },
 };
 UI.nm = { name: '', email: '', err: '' };
+UI.si = blankSi();
 
 app.addEventListener('click', e => {
   const a = e.target.closest('[data-act]'); if (!a) return;
