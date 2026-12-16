@@ -260,7 +260,7 @@ async function handle(req: Request) {
       if (meta.items.length > 500) throw new Oops("Too many items for one invoice. Split it into two.");
       const customer = await customerFor(email, items[0].name, items[0].row.user_id ?? undefined);
       const inv = await stripe.invoices.create({
-        customer, collection_method: "send_invoice", days_until_due: 7, metadata: meta,
+        customer, collection_method: "send_invoice", days_until_due: 7, metadata: meta, auto_advance: false,
         description: `StackLab Tomball, 18618 FM 2920, Tomball TX. Questions? Contact us at ${CONTACT}.`,
         footer: `Questions about this invoice? Email ${CONTACT}. StackLab Tomball, 18618 FM 2920, Tomball TX.`,
         custom_fields: [{ name: "Questions", value: CONTACT }],
@@ -268,8 +268,10 @@ async function handle(req: Request) {
       for (const it of items) {
         await stripe.invoiceItems.create({ customer, invoice: inv.id, amount: cents(it.amount), currency: "usd", description: it.label });
       }
-      await stripe.invoices.finalizeInvoice(inv.id!);
-      const sent = await stripe.invoices.sendInvoice(inv.id!);
+      // Finalize without Stripe emailing it: the customer gets one invoice email, the detailed
+      // one from info@stacklabtomball.com (gmail-agent stacklab_invoice_details.py), which links
+      // to this same hosted invoice page. auto_advance false keeps Stripe from sending it later.
+      const sent = await stripe.invoices.finalizeInvoice(inv.id!, { auto_advance: false });
       const at = new Date().toISOString();
       for (const it of items) {
         const invoice = { id: sent.id, number: sent.number, url: sent.hosted_invoice_url, amount: it.amount, at, status: "sent" };
