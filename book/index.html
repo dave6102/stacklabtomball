@@ -1400,13 +1400,76 @@ function sendInvoiceHTML() {
     <div><button class="btn primary" data-act="sendInvoice"${f.busy ? ' disabled' : ''}>${f.busy ? 'Sending…' : 'Email invoice'}</button></div>
     <p class="small muted" style="margin:0">Court rentals invoiced here are booked on the calendar right away, so the time is held while the customer pays.</p></div>`;
 }
+/* Owner payments: a "Details" dropdown on each payment and each item waiting for payment, with the
+   customer, dates and item details (kept folded so the tables stay short). */
+const KIND_ARR = { res: 'reservations', reg: 'regs', mem: 'members', drop: 'dropins', pkg: 'packages' };
+const AREA_TAG = { C1N: 'NE', C1S: 'SE', C2N: 'NW', C2S: 'SW' };
+const fmtLong = s => s ? fmtD(s, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }) : '';
+const fmtAt = s => { if (!s) return ''; const d = new Date(s); return isNaN(d) ? s : d.toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }); };
+// Customer and item details for one item ({kind, id}), as [label, value] rows.
+function itemDetail(kind, id) {
+  const arr = KIND_ARR[kind], it = arr && S[arr] ? S[arr].find(x => x.id === id) : null;
+  if (!it) return { who: '', email: '', phone: '', rows: [] };
+  const u = it.userId ? S.users.find(x => x.id === it.userId) : null;
+  const c = kind === 'res' ? it.customer || {} : it;
+  const who = c.name || (u && u.name) || '', email = c.email || (u && u.email) || '', phone = c.phone || (u && u.phone) || '';
+  const rows = [];
+  if (kind === 'res') {
+    rows.push(['Booking', `Court rental ${it.code || ''}`], ['Date', fmtLong(it.date)],
+      ['Time', `${fmtT(it.start)} – ${fmtT(it.end)} (${fmtDur(it.end - it.start)})`],
+      ['Courts', `${resLabel(it.resources || [])} (${sortRes(it.resources || []).map(r => AREA_TAG[r]).join(', ')})`],
+      ['Price', money(it.total)], ['Paid so far', money(it.paid || 0)], ['Status', it.status || '']);
+    if (it.note) rows.push(['Note', it.note]);
+    if (it.createdAt) rows.push(['Booked', `${fmtAt(it.createdAt)}${it.createdBy ? ' by ' + it.createdBy : ''}`]);
+  } else if (kind === 'reg') {
+    const cl = S.classes.find(x => x.id === it.classId) || {};
+    rows.push(['Class', cl.name || ''], ['Player', it.name || ''],
+      ['Schedule', cl.days ? `${cl.days.map(d => DAYS[d]).join(' & ')}, ${fmtT(cl.start)} – ${fmtT(cl.end)}` : ''],
+      ['Starts', fmtLong(cl.startDate)], ['Signed up', fmtAt(it.at)]);
+  } else if (kind === 'mem') {
+    rows.push(['Item', 'Gym-access membership'], ['Started', fmtLong(it.start)], ['Next bill', fmtLong(it.nextBill)],
+      ['Autopay', it.autopay ? 'On' : 'Off'], ['Status', it.status || '']);
+  } else if (kind === 'drop') {
+    rows.push(['Item', 'Gym-access day pass'], ['Day', fmtLong(it.date)], ['Bought', fmtAt(it.at)]);
+  } else if (kind === 'pkg') {
+    rows.push(['Item', `Trainer package, ${it.hours} hours`], ['Bought', fmtAt(it.at)], ['Status', it.status || '']);
+  }
+  if (it.invoice && it.invoice.number) rows.push(['Invoice', `${it.invoice.number} (${it.invoice.status || 'sent'}${it.invoice.at ? ', ' + fmtAt(it.invoice.at) : ''})`]);
+  return { who, email, phone, rows: rows.filter(r => r[1]) };
+}
+const kvHTML = rows => `<dl class="kv">${rows.filter(r => r[1] !== '' && r[1] != null).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(String(v))}</dd>`).join('')}</dl>`;
+const detBtn = key => `<button class="btn sm" data-act="payDet" data-key="${esc(key)}" aria-expanded="${!!(UI.pdOpen || {})[key]}">${(UI.pdOpen || {})[key] ? 'Details ▴' : 'Details ▾'}</button>`;
+const detOpen = key => !!(UI.pdOpen || {})[key];
+function txnDetailHTML(x) {
+  const ref = x.ref || {};
+  const orig = x.refundOf ? S.txns.find(o => o.id === x.refundOf) : null;
+  const d = itemDetail(ref.kind || (orig && orig.ref && orig.ref.kind), ref.id || (orig && orig.ref && orig.ref.id));
+  const st = x.stripe || (orig && orig.stripe) || {};
+  const refunds = S.txns.filter(r => r.refundOf === x.id);
+  const rows = [['Customer', d.who], ['Email', d.email], ['Phone', d.phone], ['When', fmtAt(x.at)],
+    ['Amount', money(x.amount)], ['Paid with', cardTxt(orig && x.amount < 0 ? orig : x)], ['Description', x.desc]];
+  if (orig) rows.push(['Refund of', `${money(orig.amount)} paid ${fmtAt(orig.at)}`]);
+  if (refunds.length) rows.push(['Refunded', refunds.map(r => `${money(-r.amount)} on ${fmtAt(r.at)}`).join('; ')]);
+  if (st.number) rows.push(['Stripe invoice', st.number]);
+  if (isTestTxn(x)) rows.push(['Test', 'Yes (left out of the totals)']);
+  rows.push(['Payment ID', x.id]);
+  return `<div class="grid2" style="gap:6px 24px;align-items:start">${kvHTML(rows)}${d.rows.length ? kvHTML(d.rows) : ''}</div>
+    ${st.url ? `<p class="small" style="margin:8px 0 0"><a href="${esc(st.url)}" target="_blank" rel="noopener">Open invoice / receipt in Stripe ↗</a></p>` : ''}`;
+}
+function dueDetailHTML(dd) {
+  const d = itemDetail(dd.kind, dd.id);
+  const rows = [['Customer', d.who], ['Email', d.email], ['Phone', d.phone], ['Amount due', money(dd.amt)],
+    ['Invoice', dd.inv && dd.inv.number ? '' : 'Not invoiced yet']];
+  return `<div class="grid2" style="gap:6px 24px;align-items:start">${kvHTML(rows)}${kvHTML(d.rows)}</div>`;
+}
 function ownerPayments() {
   const t = TODAY(), mo = t.slice(0, 7);
   const dues = duesList();
   const dueHTML = `<h3>Waiting for payment</h3><div class="card tbl" style="padding:0"><table><tr><th>Customer</th><th>For</th><th class="num">Due</th><th></th></tr>
-    ${dues.map(d => `<tr><td>${esc(d.who)}</td><td>${esc(d.what)}</td><td class="num">${money(d.amt)}</td><td><div class="row" style="gap:6px"><button class="btn sm" data-act="payDue" data-kind="${d.kind}" data-id="${d.id}">Mark paid</button>${!onlineReady() || d.autopay ? '' : d.inv && d.inv.status === 'sent'
+    ${dues.map(d => `<tr><td>${esc(d.who)}</td><td>${esc(d.what)}</td><td class="num">${money(d.amt)}</td><td><div class="row" style="gap:6px">${detBtn('d:' + d.kind + d.id)}<button class="btn sm" data-act="payDue" data-kind="${d.kind}" data-id="${d.id}">Mark paid</button>${!onlineReady() || d.autopay ? '' : d.inv && d.inv.status === 'sent'
       ? `<a class="btn sm" href="${esc(d.inv.url)}" target="_blank" rel="noopener">Invoice ${esc(d.inv.number || '')} sent ↗</a>`
-      : `<button class="btn sm" data-act="stripeInvoice" data-kind="${d.kind}" data-id="${d.id}">Email invoice</button>`}</div></td></tr>`).join('') || '<tr><td colspan="4" class="muted">Nothing due.</td></tr>'}</table></div>`;
+      : `<button class="btn sm" data-act="stripeInvoice" data-kind="${d.kind}" data-id="${d.id}">Email invoice</button>`}</div></td></tr>`
+      + (detOpen('d:' + d.kind + d.id) ? `<tr class="det"><td colspan="4" style="background:var(--bg,#f6f7f9)">${dueDetailHTML(d)}</td></tr>` : '')).join('') || '<tr><td colspan="4" class="muted">Nothing due.</td></tr>'}</table></div>`;
   const sum = f => r2(S.txns.filter(x => !isTestTxn(x) && f(x)).reduce((a, x) => a + x.amount, 0));
   const list = [...S.txns].sort((a, b) => b.at.localeCompare(a.at));
   const TL = { rental: 'Court rental', class: 'Class', membership: 'Membership', dropin: 'Day pass', trainer: 'Trainer package', refund: 'Refund', adjustment: 'Adjustment' };
@@ -1419,7 +1482,8 @@ function ownerPayments() {
     <div class="card tbl" style="padding:0"><table><tr><th>When</th><th>Type</th><th>Description</th><th>Method</th><th class="num">Amount</th><th></th></tr>
     ${list.map(x => { const left = x.amount > 0 ? r2(x.amount - refundedOf(x)) : 0;
       return `<tr><td class="small">${new Date(x.at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</td><td>${TL[x.type] || x.type}</td><td>${isTestTxn(x) ? '<span class="pill warn">Test</span> ' : ''}${esc(x.desc)}</td><td class="small">${cardTxt(x)}</td>
-      <td class="num" style="color:${x.amount < 0 ? 'var(--danger)' : 'inherit'}">${money(x.amount)}</td><td>${x.amount > 0 ? (left > 0 ? askBtn('tx' + x.id, `Refund ${money(left)}`, 'refundTx', `data-id="${x.id}"`, 'btn sm') : '<span class="pill gray">Refunded</span>') : ''}</td></tr>`; }).join('')}</table></div></div>`;
+      <td class="num" style="color:${x.amount < 0 ? 'var(--danger)' : 'inherit'}">${money(x.amount)}</td><td><div class="row" style="gap:6px;flex-wrap:nowrap">${detBtn('t:' + x.id)}${x.amount > 0 ? (left > 0 ? askBtn('tx' + x.id, `Refund ${money(left)}`, 'refundTx', `data-id="${x.id}"`, 'btn sm') : '<span class="pill gray">Refunded</span>') : ''}</div></td></tr>`
+      + (detOpen('t:' + x.id) ? `<tr class="det"><td colspan="6" style="background:var(--bg,#f6f7f9)">${txnDetailHTML(x)}</td></tr>` : ''); }).join('')}</table></div></div>`;
 }
 function ownerSettings() {
   return `<div class="stack"><h2>Settings</h2><div class="card stack"><h3>Open hours</h3><p class="small muted" style="margin:0">Customers can book only inside these hours. You can still block or book any time from the calendar.</p>
@@ -1512,6 +1576,7 @@ function blockDates(d) {
   return out;
 }
 const ACT = {
+  payDet(a) { UI.pdOpen = UI.pdOpen || {}; UI.pdOpen[a.dataset.key] = !UI.pdOpen[a.dataset.key]; },
   noop() {}, view(a) { UI.view = a.dataset.val; UI.panel = null; UI.confirm = null; },
   tab(a) { if (UI.view === 'customer') { UI.ctab = a.dataset.val; UI.flash = ''; } else { UI.otab = a.dataset.val; UI.panel = null; } UI.confirm = null; window.scrollTo(0, 0); },
   unflash() { UI.flash = ''; }, ask(a) { UI.confirm = a.dataset.key; }, unask() { UI.confirm = null; },
