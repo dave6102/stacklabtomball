@@ -273,10 +273,9 @@ async function handle(req: Request) {
       // to this same hosted invoice page. auto_advance false keeps Stripe from sending it later.
       const sent = await stripe.invoices.finalizeInvoice(inv.id!, { auto_advance: false });
       const at = new Date().toISOString();
-      for (const it of items) {
-        const invoice = { id: sent.id, number: sent.number, url: sent.hosted_invoice_url, amount: it.amount, at, status: "sent" };
-        await admin.rpc("patch_item", { p_kind: it.kind, p_item_id: it.id, p_patch: { invoice } });
-      }
+      // mark every item invoiced at once (they are separate rows)
+      await Promise.all(items.map((it) => admin.rpc("patch_item", { p_kind: it.kind, p_item_id: it.id,
+        p_patch: { invoice: { id: sent.id, number: sent.number, url: sent.hosted_invoice_url, amount: it.amount, at, status: "sent" } } })));
       return { url: sent.hosted_invoice_url, number: sent.number, count: items.length };
     }
 

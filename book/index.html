@@ -1694,7 +1694,7 @@ const ACT = {
   async stripeInvoice(a) {
     try {
       const r = await stripeGo('invoice', { kind: a.dataset.kind, id: a.dataset.id });
-      await loadRemote(); UI.flash = `Invoice ${r.number || ''} created. The customer gets it by email from info@stacklabtomball.com within about 5 minutes, and a receipt once they pay. It will show as paid here when they pay.`;
+      await loadRemote(); UI.flash = `Invoice ${r.number || ''} created. The customer gets it by email from info@stacklabtomball.com within about a minute, and a receipt once they pay. It will show as paid here when they pay.`;
     } catch (e) { UI.flash = e.message; }
   },
   // Owner adds a customer account. Customers add only themselves (Create an account).
@@ -1798,9 +1798,9 @@ const ACT = {
     if (err) { f.busy = false; f.err = friendly(err); return; }
     try {
       const r = await stripeGo('invoice', pr);
-      await loadRemote();
+      loadRemote().then(render, () => {});  // refresh the lists in the background; the invoice is already made
       UI.si = blankSi();
-      UI.flash = `Invoice ${r.number || ''} for the ${what} created. ${email} gets it from info@stacklabtomball.com within about 5 minutes, and a receipt once they pay. It will show as paid here when they pay.`;
+      UI.flash = `Invoice ${r.number || ''} for the ${what} created. ${email} gets it from info@stacklabtomball.com within about a minute, and a receipt once they pay. It will show as paid here when they pay.`;
     } catch (e) {
       f.busy = false;
       f.err = `${e.message} The items were saved; you can resend each with “Email invoice” under Waiting for payment.`;
@@ -2053,7 +2053,7 @@ const ACT = {
         return save().then(async err => {
           if (err) return;
           try { const x = await stripeGo('invoice', { kind: 'res', id: r.id }); await loadRemote();
-            UI.flash = `Created ${r.code} and invoice ${x.number || ''}. ${cust.email} gets it from info@stacklabtomball.com within about 5 minutes, and a receipt once they pay. It will show as paid when they pay.`; }
+            UI.flash = `Created ${r.code} and invoice ${x.number || ''}. ${cust.email} gets it from info@stacklabtomball.com within about a minute, and a receipt once they pay. It will show as paid when they pay.`; }
           catch (e) { UI.flash = `Created ${r.code}, but the invoice did not send: ${e.message} Use “Email invoice” under Payments → Waiting for payment.`; }
         });
       }
