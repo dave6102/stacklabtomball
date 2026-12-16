@@ -1757,12 +1757,12 @@ const ACT = {
       if (l.product === 'res') {
         if (!l.rres.length) return void (f.err = n + 'Pick at least one half court.');
         if (l.rend <= l.rstart) return void (f.err = n + 'End time must be after the start time.');
-        if (!l.rdate || l.rdate < TODAY()) return void (f.err = n + 'Pick today or a later day.');
+        if (!l.rdate) return void (f.err = n + 'Pick a date.');  // past dates are fine: owners invoice rentals that already happened
         if (x.c) return void (f.err = `${n}${fmtD(l.rdate)} overlaps the ${describe(x.c)}.`);
         if (x.dup) return void (f.err = n + 'This overlaps another court rental on this invoice.');
         if (!(x.total > 0)) return void (f.err = n + 'The price must be more than $0.');
       } else if (l.product === 'drop') {
-        if (!l.date || l.date < TODAY()) return void (f.err = n + 'Pick today or a later day for the day pass.');
+        if (!l.date) return void (f.err = n + 'Pick the day for the day pass.');
       } else if (l.product.startsWith('class:')) {
         if (!cls || cls.status !== 'active') return void (f.err = n + 'That class is not open for sign-ups.');
         seats[cls.id] = (seats[cls.id] || 0) + 1;
