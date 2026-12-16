@@ -529,7 +529,8 @@ const isTestTxn = t => !!(t.test || (t.stripe && t.stripe.livemode === false) ||
 const cardTxt = t => { if (t.method !== 'card') return 'Cash/desk'; const c = (t.stripe && t.stripe.card) || {};
   const num = c.last4 ? `${c.brand ? c.brand[0].toUpperCase() + c.brand.slice(1) : 'Card'} •••• ${c.last4}` : '';
   return c.wallet ? `${c.wallet.replace('_', ' ')}${num ? ' · ' + num : ''}` : num || (c.type === 'link' ? 'Link' : 'Card'); };
-const isCardOnline = t => LIVE && STRIPE_ON && String(t.id).startsWith('stripe_') && t.amount > 0;
+// Stripe test-mode payments were never real money and the live account can't refund them: record those here only.
+const isCardOnline = t => LIVE && STRIPE_ON && String(t.id).startsWith('stripe_') && t.amount > 0 && !isTestTxn(t);
 let REFUNDQ = [];
 function refundTxn(t, amt, why) {
   amt = r2(Math.min(amt, t.amount - refundedOf(t) - REFUNDQ.filter(q => q.txn === t.id).reduce((a, q) => a + q.amount, 0))); if (amt <= 0) return 0;
@@ -2235,7 +2236,7 @@ const ACT = {
     S.members.push(m); charge('membership', `Gym-access membership: ${m.name}`, m.price, 'card', { kind: 'mem', id: m.id }); UI.nm = { name: '', email: '', err: '' }; UI.flash = `Added ${m.name}.`; save(); },
   // payments + settings
   refundTx(a) { const x = S.txns.find(t => t.id === a.dataset.id); const card = isCardOnline(x); const amt = refundTxn(x, x.amount, 'owner refund');
-    UI.flash = card ? `Refunding ${money(amt)} to the customer's card. It reaches them in 5–10 days.` : `Recorded a ${money(amt)} refund. Give the customer their money back at the desk.`; UI.confirm = null; save(); },
+    UI.flash = isTestTxn(x) ? `Marked the ${money(amt)} test payment as refunded. It was a Stripe test, so no real money moves.` : card ? `Refunding ${money(amt)} to the customer's card. It reaches them in 5–10 days.` : `Recorded a ${money(amt)} refund. Give the customer their money back at the desk.`; UI.confirm = null; save(); },
   hoursToggle(a) { const i = +a.dataset.i; S.hours[i] = S.hours[i] ? null : [360, 1380]; save(); },
   reset() { try { localStorage.removeItem(KEY); } catch (e) {} seed(); UI.panel = null; UI.confirm = null; UI.flash = 'Demo data reset.'; },
 };
