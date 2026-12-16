@@ -316,6 +316,24 @@ async function handle(req: Request) {
       return { refunded: total };
     }
 
+    case "voidInvoice": {
+      // Owner cancels an unpaid item that was invoiced: void the Stripe invoice so it can no longer be
+      // paid, and mark every item on that invoice as void (the others can be invoiced again).
+      if (!isOwner) throw new Oops("Owners only.", 403);
+      const it = await loadItem(String(body.kind), String(body.id)).catch(() => null);
+      const invId = it?.row?.data?.invoice?.id ?? (await admin.from(TABLE[String(body.kind)]).select("data").eq("id", String(body.id)).maybeSingle()).data?.data?.invoice?.id;
+      if (!invId) return { ok: true, voided: false };
+      const inv = await stripe.invoices.retrieve(invId);
+      if (inv.status === "paid") throw new Oops("That invoice was already paid. Refund it under All payments instead.");
+      if (inv.status === "open" || inv.status === "uncollectible") await stripe.invoices.voidInvoice(invId);
+      else if (inv.status === "draft") await stripe.invoices.del(invId);
+      const refs = String(inv.metadata?.items ?? `${body.kind}:${body.id}:0`).split("|").map((s) => s.split(":"));
+      const at = new Date().toISOString();
+      await Promise.all(refs.map(([kind, id, amt]) => admin.rpc("patch_item", { p_kind: kind, p_item_id: id,
+        p_patch: { invoice: { id: inv.id, number: inv.number, url: inv.hosted_invoice_url, amount: Number(amt) || 0, at, status: "void" } } })));
+      return { ok: true, voided: true, number: inv.number, count: refs.length };
+    }
+
     case "cancelMembership": {
       const it = await loadItem("mem", String(body.id));
       if (!isOwner && !mine(it, user)) throw new Oops("Not allowed.", 403);

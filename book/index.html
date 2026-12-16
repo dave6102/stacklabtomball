@@ -1033,7 +1033,7 @@ function custMine() {
   const rs = S.reservations.filter(r => r.customer.email.toLowerCase() === e).sort((a, b) => (b.date + p4(b.start)).localeCompare(a.date + p4(a.start)));
   const gs = S.regs.filter(g => g.email.toLowerCase() === e);
   const ms = S.members.filter(m => m.email.toLowerCase() === e);
-  const dd = S.dropins.filter(d => d.email.toLowerCase() === e);
+  const dd = S.dropins.filter(d => d.email.toLowerCase() === e && d.status !== 'cancelled');
   const kk = pkgsOf(u);
   if (!rs.length && !gs.length && !ms.length && !dd.length && !kk.length) return out + `<p class="muted" style="margin:0">No bookings, classes or passes yet.</p></section>`;
   const due = n => n > 0 ? `<br><span class="pill warn">${money(n)} due</span>` : '';
@@ -1467,8 +1467,8 @@ function ownerPayments() {
   const dues = duesList();
   const dueHTML = `<h3>Waiting for payment</h3><div class="card tbl" style="padding:0"><table><tr><th>Customer</th><th>For</th><th class="num">Due</th><th></th></tr>
     ${dues.map(d => `<tr><td>${esc(d.who)}</td><td>${esc(d.what)}</td><td class="num">${money(d.amt)}</td><td><div class="row" style="gap:6px">${detBtn('d:' + d.kind + d.id)}<button class="btn sm" data-act="payDue" data-kind="${d.kind}" data-id="${d.id}">Mark paid</button>${!onlineReady() || d.autopay ? '' : d.inv && d.inv.status === 'sent'
-      ? `<a class="btn sm" href="${esc(d.inv.url)}" target="_blank" rel="noopener">Invoice ${esc(d.inv.number || '')} sent ↗</a>`
-      : `<button class="btn sm" data-act="stripeInvoice" data-kind="${d.kind}" data-id="${d.id}">Email invoice</button>`}</div></td></tr>`
+      ? `<a class="btn sm" href="${esc(d.inv.url)}" target="_blank" rel="noopener">Invoice ${esc(d.inv.number || '')} sent ↗</a>${askBtn('rs' + d.kind + d.id, 'Resend', 'resendInvoice', `data-kind="${d.kind}" data-id="${d.id}"`, 'btn sm')}`
+      : `<button class="btn sm" data-act="stripeInvoice" data-kind="${d.kind}" data-id="${d.id}">Email invoice</button>`}${askBtn('cd' + d.kind + d.id, 'Cancel', 'cancelDue', `data-kind="${d.kind}" data-id="${d.id}"`, 'btn sm danger')}</div></td></tr>`
       + (detOpen('d:' + d.kind + d.id) ? `<tr class="det"><td colspan="4" style="background:var(--bg,#f6f7f9)">${dueDetailHTML(d)}</td></tr>` : '')).join('') || '<tr><td colspan="4" class="muted">Nothing due.</td></tr>'}</table></div>`;
   const sum = f => r2(S.txns.filter(x => !isTestTxn(x) && f(x)).reduce((a, x) => a + x.amount, 0));
   const list = [...S.txns].sort((a, b) => b.at.localeCompare(a.at));
@@ -2022,6 +2022,40 @@ const ACT = {
     UI.flash = `Approved ${u.name}.`; save();
   },
   revoke(a) { const u = S.users.find(x => x.id === a.dataset.id); u.access = 'none'; UI.flash = `${u.name} can no longer book court time online. Existing bookings stay.`; UI.confirm = null; save(); },
+  // Owner cancels an item that is waiting for payment. If it was invoiced, the Stripe invoice is
+  // voided first so the customer can no longer pay it (other items on that invoice stay due).
+  // Owner resends an invoice: flag it, and the info@ invoice email job (checks every minute) emails it again.
+  async resendInvoice(a) {
+    const k = a.dataset.kind, id = a.dataset.id, x = find(KIND_ARR[k], id); UI.confirm = null;
+    if (!x || !x.invoice || x.invoice.status !== 'sent' || !isOwner()) return;
+    x.invoice = { ...x.invoice, resendAt: new Date().toISOString() };
+    const err = await save();
+    const email = k === 'res' ? (x.customer || {}).email : x.email;
+    UI.flash = err ? friendly(err) : `Invoice ${x.invoice.number || ''} will be emailed again to ${email || 'the customer'} from info@stacklabtomball.com within about a minute.`;
+    render();
+  },
+  async cancelDue(a) {
+    const k = a.dataset.kind, id = a.dataset.id, arr = KIND_ARR[k], it = arr && find(arr, id);
+    UI.confirm = null; if (!it || !isOwner()) return;
+    let voided = null;
+    if (it.invoice && it.invoice.status === 'sent' && LIVE && onlineReady()) {
+      UI.flash = 'Cancelling the invoice in Stripe…'; render();
+      try { voided = await stripeGo('voidInvoice', { kind: k, id }); }
+      catch (e) { UI.flash = e.message; render(); return; }
+      await loadRemote();
+    }
+    const x = find(arr, id) || it, at = nowISO();
+    if (x.invoice && x.invoice.status === 'sent') x.invoice = { ...x.invoice, status: 'void', at };
+    let what;
+    if (k === 'res') { x.status = 'cancelled'; x.cancel = { at, refund: 0, keep: false, reason: 'Cancelled by owner (not paid)' }; what = `booking ${x.code}`; }
+    else if (k === 'reg') { x.status = 'cancelled'; x.due = 0; what = `class sign-up for ${x.name}`; }
+    else if (k === 'mem') { x.owed = 0; if (x.status !== 'cancelled') { x.status = 'cancelled'; x.cancelledAt = TODAY(); } if (x.stripeSub && LIVE) stripeGo('cancelMembership', { id: x.id }).catch(() => {}); what = `membership for ${x.name}`; }
+    else if (k === 'drop') { x.due = 0; x.status = 'cancelled'; what = `day pass for ${x.name}`; }
+    else if (k === 'pkg') { x.due = 0; x.status = 'cancelled'; what = `trainer package for ${x.name}`; }
+    const err = await save();
+    UI.flash = err ? friendly(err) : `Cancelled the ${what}.` + (voided && voided.voided ? ` Invoice ${voided.number || ''} was voided in Stripe, so it can no longer be paid${voided.count > 1 ? `; the other ${voided.count - 1} item(s) on it are still due and can be invoiced again` : ''}.` : '');
+    render();
+  },
   payDue(a) {
     const k = a.dataset.kind, id = a.dataset.id;
     if (k === 'res') return ACT.markPaid({ dataset: { id } });
