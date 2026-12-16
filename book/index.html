@@ -1258,7 +1258,7 @@ function ownerMembers() {
     <p class="muted small" style="margin:0">Members on autopay are charged by Stripe each month automatically. This button records the monthly charge for members who pay at the front desk.</p>
     <div class="card tbl" style="padding:0"><table><tr><th>Member</th><th>Since</th><th class="num">Rate</th><th>Status</th><th></th></tr>
     ${S.members.map(m => { const st = memberStatus(m); return `<tr><td>${esc(m.name)}<br><span class="small muted">${esc(m.email)}</span>${m.trainer ? `<br><span class="small">Trainer: <b>${esc(m.trainer.name)}</b></span>` : ''}</td><td>${fmtD(m.start)}</td><td class="num">${money(m.price)}/mo</td><td>${st.html}</td>
-      <td>${m.status === 'active' ? `${m.autopay ? '<span class="pill ok">Autopay</span> ' : ''}${st.key === 'due' && !m.autopay ? `<button class="btn sm" data-act="billOne" data-id="${m.id}">Charge ${money(m.price)}</button> ` : ''}${askBtn('mc' + m.id, 'Cancel', 'memCancel', `data-id="${m.id}"`, 'btn sm danger')}` : `<button class="btn sm" data-act="memReact" data-id="${m.id}">Reactivate</button>`}</td></tr>`; }).join('')}</table></div>
+      <td>${m.status === 'active' ? `${m.autopay ? '<span class="pill ok">Autopay</span> ' : ''}${st.key === 'due' && !m.autopay ? `<button class="btn sm" data-act="billOne" data-id="${m.id}">Charge ${money(m.price)}</button> ` : ''}${askBtn('mce' + m.id, 'Cancel at end of paid month', 'memCancel', `data-id="${m.id}" data-val="end"`, 'btn sm danger')} ${askBtn('mcn' + m.id, 'Cancel now', 'memCancel', `data-id="${m.id}" data-val="now"`, 'btn sm danger')}` : `<button class="btn sm" data-act="memReact" data-id="${m.id}">Reactivate</button>`}</td></tr>`; }).join('')}</table></div>
     <div class="card stack"><h3>Add a member</h3><div class="fields">${txt('UI.nm.name', 'Name')}${txt('UI.nm.email', 'Email', 'email')}</div>${UI.nm.err ? `<div class="err">${esc(UI.nm.err)}</div>` : ''}
       <div><button class="btn" data-act="memAdd">Add and charge ${money(S.membership)}</button></div></div>
     <h3>Day passes</h3><div class="card tbl" style="padding:0"><table><tr><th>Day</th><th>Name</th><th class="num">Paid</th></tr>${[...S.dropins].reverse().map(d => `<tr><td>${fmtD(d.date)}</td><td>${esc(d.name)}<br><span class="small muted">${esc(d.email)}</span></td><td class="num">${money(d.price)}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">None yet.</td></tr>'}</table></div>
@@ -2220,7 +2220,14 @@ const ACT = {
   runBilling() { let n = 0, tot = 0; for (const m of S.members) if (m.status === 'active' && !m.autopay && m.nextBill <= TODAY()) { charge('membership', `Gym-access membership: ${m.name}`, m.price, 'card', { kind: 'mem', id: m.id }); m.nextBill = addMonths(m.nextBill, 1); n++; tot += m.price; }
     UI.flash = `Billed ${n} member${n === 1 ? '' : 's'}, ${money(tot)}.`; save(); },
   billOne(a) { const m = find('members', a.dataset.id); charge('membership', `Gym-access membership: ${m.name}`, m.price, 'card', { kind: 'mem', id: m.id }); m.nextBill = addMonths(m.nextBill, 1); UI.flash = `Charged ${m.name} ${money(m.price)}.`; save(); },
-  memCancel(a) { const m = find('members', a.dataset.id); if (m.stripeSub && LIVE) stripeGo('cancelMembership', { id: m.id }).catch(e => { UI.flash = e.message; render(); }); m.status = 'cancelled'; m.cancelledAt = TODAY(); notify(m.email, 'Membership cancelled', `Your gym-access membership is cancelled. Access continues until ${fmtD(m.nextBill)}.`); UI.confirm = null; save(); },
+  // Owner cancels a membership: 'end' stops autopay and keeps access until the paid month ends;
+  // 'now' ends access today and cancels the Stripe subscription right away (no automatic refund).
+  memCancel(a) { const m = find('members', a.dataset.id), now = a.dataset.val === 'now';
+    if (m.stripeSub && LIVE) stripeGo('cancelMembership', { id: m.id, now }).catch(e => { UI.flash = e.message; render(); });
+    m.status = 'cancelled'; m.cancelledAt = TODAY(); m.autopay = false; m.owed = 0; if (now) m.nextBill = TODAY();
+    notify(m.email, 'Membership cancelled', now ? 'Your gym-access membership is cancelled as of today.' : `Your gym-access membership is cancelled. Access continues until ${fmtD(m.nextBill)}.`);
+    UI.flash = now ? `Cancelled ${m.name}'s membership as of today. To give money back, use Refund under Payments.` : `Cancelled ${m.name}'s membership. Access continues until ${fmtD(m.nextBill)}; they will not be charged again.`;
+    UI.confirm = null; save(); },
   memReact(a) { const m = find('members', a.dataset.id), t = TODAY(); m.status = 'active';
     if (m.nextBill <= t) { charge('membership', `Gym-access membership: ${m.name}`, m.price, 'card', { kind: 'mem', id: m.id }); m.nextBill = addMonths(t, 1); } UI.flash = `${m.name} is active again.`; save(); },
   memAdd() { const f = UI.nm; f.err = ''; if (!f.name.trim()) return void (f.err = 'Enter a name.'); if (!validEmail(f.email)) return void (f.err = 'Enter a valid email.');

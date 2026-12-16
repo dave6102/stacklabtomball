@@ -339,7 +339,8 @@ async function handle(req: Request) {
       if (!isOwner && !mine(it, user)) throw new Oops("Not allowed.", 403);
       const sub = it.row.data.stripeSub;
       if (!sub) return { ok: true, stripe: false };
-      await stripe.subscriptions.update(sub, { cancel_at_period_end: true });
+      if (body.now && isOwner) await stripe.subscriptions.cancel(sub);  // owner: end it today
+      else await stripe.subscriptions.update(sub, { cancel_at_period_end: true });
       return { ok: true, stripe: true };
     }
   }

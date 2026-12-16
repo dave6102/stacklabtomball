@@ -121,7 +121,8 @@ async function handle(event: Stripe.Event) {
       if (!memberId) return;
       const ended = event.type === "customer.subscription.deleted" || sub.status === "canceled";
       const cancelling = ended || sub.cancel_at_period_end;
-      const end = sub.items?.data?.[0]?.current_period_end ?? (sub as any).current_period_end;
+      // cancelled right away by an owner: access ends when it ended, not at the end of the paid month
+      const end = (ended && sub.ended_at) ? sub.ended_at : (sub.items?.data?.[0]?.current_period_end ?? (sub as any).current_period_end);
       const patch: Record<string, unknown> = cancelling
         ? { status: "cancelled", cancelledAt: chicagoDate(Math.floor(Date.now() / 1000)), autopay: false, ...(end ? { nextBill: chicagoDate(end) } : {}) }
         : { status: "active", cancelledAt: "", autopay: true };
