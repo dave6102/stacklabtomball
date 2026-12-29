@@ -1333,25 +1333,37 @@ function duesList() {
 // An invoice holds one or more items (any mix of products) for one customer. Several items need the
 // stripe-api function that takes { items }; MULTI_INVOICE hides "+ Add another item" until it is deployed.
 const MULTI_INVOICE = true;
-/* Court time held by a custom item. Each hold becomes a calendar block: one date for a one-time
-   invoice; every week with no end date for a monthly one, until the owner presses Stop. */
-const blankHold = () => ({ days: [], date: TODAY(), start: 1020, end: 1080, res: ['C1N'] });
+/* Court time held by a custom item. Each hold becomes a calendar block: one date, or every week.
+   On a monthly invoice every hold is weekly, with no end date, until the owner presses Stop. */
+const blankHold = () => ({ weekly: false, days: [], date: TODAY(), until: '', start: 1020, end: 1080, res: ['C1N'] });
+// When a hold runs: { weekly, from, until } ('' = no end date).
+const holdSpan = (f, h) => f.repeat ? { weekly: true, from: f.first, until: '' } : h.weekly ? { weekly: true, from: h.date, until: h.until || '' } : { weekly: false, from: h.date, until: h.date };
 const daysTxt = ds => [...ds].sort((a, b) => a - b).map(d => DAYS[d]).join(', ');
-const holdTxt = (h, weekly) => `${weekly ? daysTxt(h.days) : fmtD(h.date)} ${fmtTs(h.start)}–${fmtTs(h.end)}, ${resLabel(h.res)}`;
-const holdsTxt = (l, weekly) => l.hold ? l.holds.map(h => holdTxt(h, weekly)).join('; ') : '';
+const holdTxt = (f, h) => { const s = holdSpan(f, h);
+  return `${s.weekly ? 'Every ' + daysTxt(h.days) : fmtD(h.date)} ${fmtTs(h.start)}–${fmtTs(h.end)}, ${resLabel(h.res)}${s.weekly && s.until ? ` (through ${fmtD(s.until, { month: 'short', day: 'numeric', year: 'numeric' })})` : ''}`; };
+const holdsTxt = (f, l) => l.hold ? l.holds.filter(h => !holdSpan(f, h).weekly || h.days.length).map(h => holdTxt(f, h)).join('; ') : '';
+// Can two holds on the same invoice fall on the same day?
+function holdsMeet(f, a, b) {
+  const x = holdSpan(f, a), y = holdSpan(f, b), from = x.from > y.from ? x.from : y.from, ends = [x.until, y.until].filter(Boolean).sort();
+  if (ends.length && ends[0] < from) return false;
+  const on = (s, h) => s.weekly ? h.days : [dow(h.date)];
+  return on(x, a).some(d => on(y, b).includes(d));
+}
 const HOLD_WEEKS = 52;  // how far ahead a weekly hold is checked against the calendar
 // What is wrong with a hold (err), or the single dates it has to skip because they are already booked.
 function holdCheck(f, h, earlier) {
-  const weekly = f.repeat, from = weekly ? f.first : h.date, skip = [];
+  const { weekly, from, until } = holdSpan(f, h), skip = [];
   if (weekly && !h.days.length) return { err: 'Pick at least one day to hold.', skip };
   if (!from) return { err: 'Pick a date.', skip };
+  if (weekly && until && until < from) return { err: 'The last day must be after the start date.', skip };
   if (!h.res.length) return { err: 'Pick at least one half court to hold.', skip };
   if (h.end <= h.start) return { err: 'The end time must be after the start time.', skip };
-  if (earlier.some(o => (weekly ? o.days.some(d => h.days.includes(d)) : o.date === h.date) && o.start < h.end && h.start < o.end && o.res.some(r => h.res.includes(r))))
+  if (earlier.some(o => holdsMeet(f, o, h) && o.start < h.end && h.start < o.end && o.res.some(r => h.res.includes(r))))
     return { err: 'This overlaps another time on this invoice.', skip };
   if (!weekly) { const c = from >= TODAY() && conflict(from, h.res, h.start, h.end); return { err: c ? `${fmtD(from)}: that time overlaps the ${describe(c)}.` : '', skip }; }
   for (let i = 0; i < HOLD_WEEKS * 7; i++) {
-    const d = addDays(from, i); if (!h.days.includes(dow(d))) continue;
+    const d = addDays(from, i); if (until && d > until) break;
+    if (!h.days.includes(dow(d))) continue;
     const cs = itemsOn(d).filter(x => x.start < h.end && h.start < x.end && x.resources.some(r => h.res.includes(r)));
     const big = cs.find(x => x.kind === 'class' || (x.kind === 'block' && x.ref.repeat));
     if (big) return { err: `${DAYS[dow(d)]}: that time overlaps the ${describe(big)}. Pick another court or time.`, skip };
@@ -1368,13 +1380,15 @@ function holdHTML(f, l, i, checks) {
   const P = `UI.si.lines.${i}`;
   return `<div class="stack" style="gap:8px;border:1px solid var(--line);border-radius:8px;padding:10px 12px">
     <label class="check"><input type="checkbox" ${bind(P + '.hold', true)} ${l.hold ? 'checked' : ''}> Hold court time on the calendar</label>
-    ${l.hold ? l.holds.map((h, j) => { const p = `${P}.holds.${j}`, c = checks[j]; return `<div class="stack" style="gap:6px;${j ? 'border-top:1px solid var(--line);padding-top:8px' : ''}">
-      ${f.repeat ? dayTog(p + '.days') : `<label class="field"><span>Date</span>${dateInp(p + '.date')}</label>`}
+    ${l.hold ? l.holds.map((h, j) => { const p = `${P}.holds.${j}`, c = checks[j], wk = f.repeat || h.weekly; return `<div class="stack" style="gap:6px;${j ? 'border-top:1px solid var(--line);padding-top:8px' : ''}">
+      ${f.repeat ? '' : `<div class="daytog">${[['', 'One date'], ['1', 'Every week']].map(([v, n]) => `<button type="button" data-act="holdWeekly" data-i="${i}" data-j="${j}" data-val="${v}" ${pressed(!!v === !!h.weekly)}>${n}</button>`).join('')}</div>`}
+      ${wk ? dayTog(p + '.days') : ''}
+      ${f.repeat ? '' : `<div class="fields"><label class="field"><span>${wk ? 'Starting' : 'Date'}</span>${dateInp(p + '.date')}</label>${wk ? `<label class="field"><span>Last day (leave blank for no end)</span>${dateInp(p + '.until')}</label>` : ''}</div>`}
       <div class="row">${timeSel(p + '.start', 0, 1410)} to ${timeSel(p + '.end', 30, 1440)}</div>${resTog(p + '.res')}
       ${c.err ? `<div class="err">${esc(c.err)}</div>` : ''}${c.skip.length ? `<p class="small" style="margin:0"><b>Already booked, so not held:</b> ${c.skip.slice(0, 6).map(x => `${fmtD(x.d)} (${esc(x.what)})`).join('; ')}${c.skip.length > 6 ? `; and ${c.skip.length - 6} more` : ''}. All other weeks are held.</p>` : ''}
       ${l.holds.length > 1 ? `<div><button type="button" class="btn sm" data-act="holdDel" data-i="${i}" data-j="${j}">Remove this time</button></div>` : ''}</div>`; }).join('')
-      + `<div><button type="button" class="btn sm" data-act="holdAdd" data-i="${i}">+ Add another ${f.repeat ? 'day or time' : 'date or time'}</button></div>
-      <p class="small muted" style="margin:0">${f.repeat ? 'Held every week from the first invoice date, with no end date, until you stop the monthly invoice.' : 'Held as soon as you send the invoice.'} Nobody else can book it.</p>` : ''}</div>`;
+      + `<div><button type="button" class="btn sm" data-act="holdAdd" data-i="${i}">+ Add another day or time</button></div>
+      <p class="small muted" style="margin:0">${f.repeat ? 'Held every week from the first invoice date, with no end date, until you stop the monthly invoice.' : 'Held as soon as you send the invoice.' + (l.holds.some(h => h.weekly) ? ' To end a weekly hold later, tap it on the Calendar.' : '')} Nobody else can book it.</p>` : ''}</div>`;
 }
 const heldBy = sid => S.blocks.filter(b => b.sid === sid);
 const blankLine = (o = {}) => ({ product: 'res', rdate: TODAY(), rres: ['C1N', 'C1S'], rstart: 1080, rend: 1140, rtotal: '', date: TODAY(), player: '', cdesc: '', cdetail: '', cprice: '', hold: true, holds: [blankHold()], ...o });
@@ -1424,7 +1438,7 @@ function siLineHTML({ l, i, x, price }, many, prods, cu, f, holds) {
         : 'Filled in with the suggested price from your court rates. Change it if you agreed on a different price.'}</p>
       ${x.c ? `<div class="err">${fmtD(l.rdate)}: that time overlaps the ${esc(describe(x.c))}.</div>` : x.dup ? '<div class="err">This overlaps another court rental on this invoice.</div>' : ''}`;
   } else if (l.product === 'custom') {
-    body = `${txt(P + '.cdesc', 'Description', 'text', 'Private training')}${txt(P + '.cdetail', 'Details (leave blank to list the held times)', 'text', holdsTxt(l, f.repeat) || 'Tuesdays 5–6 PM, half court')}
+    body = `${txt(P + '.cdesc', 'Description', 'text', 'Private training')}${txt(P + '.cdetail', 'Details (leave blank to list the held times)', 'text', holdsTxt(f, l) || 'Tuesdays 5–6 PM, half court')}
       ${holdHTML(f, l, i, holds)}
       <label class="field"><span>Price $</span><input type="number" min="0" step="0.01" ${bind(P + '.cprice', true)} data-num value="${esc(l.cprice)}"></label>
       <p class="small muted" style="margin:0">The customer sees this wording on the invoice and receipt.</p>`;
@@ -1896,7 +1910,9 @@ const ACT = {
     return save().then(err => { if (!err) UI.flash = `Stopped the monthly invoice for ${p.name}. Invoices already sent are not cancelled.`
       + (kept.length ? ` The court times stay held through ${fmtD(last, { month: 'long', day: 'numeric' })}, the end of the month already invoiced, then open up.` : held.length ? ' The court times are open again.' : ''); });
   },
-  holdAdd(a) { const l = UI.si.lines[+a.dataset.i], h = l.holds[l.holds.length - 1]; l.holds.push({ ...blankHold(), date: h.date, start: h.start, end: h.end, res: [...h.res] }); },
+  holdWeekly(a) { const h = UI.si.lines[+a.dataset.i].holds[+a.dataset.j]; h.weekly = !!a.dataset.val; UI.si.err = '';
+    if (h.weekly && !h.days.length && h.date) h.days = [dow(h.date)]; },
+  holdAdd(a) { const l = UI.si.lines[+a.dataset.i], h = l.holds[l.holds.length - 1]; l.holds.push({ ...blankHold(), weekly: h.weekly, date: h.date, until: h.until, start: h.start, end: h.end, res: [...h.res] }); },
   holdDel(a) { UI.si.lines[+a.dataset.i].holds.splice(+a.dataset.j, 1); },
   siDelLine(a) { UI.si.lines.splice(+a.dataset.val, 1); },
   async sendInvoice() {
@@ -1934,11 +1950,11 @@ const ACT = {
         if (enrolled(cls) + seats[cls.id] > cls.capacity) return void (f.err = n + `${cls.name} does not have enough open spots.`);
       }
     }
-    const custom = l => ({ desc: l.cdesc.trim(), detail: (l.cdetail || '').trim() || holdsTxt(l, repeat), price: r2(Number(l.cprice)) });
+    const custom = l => ({ desc: l.cdesc.trim(), detail: (l.cdetail || '').trim() || holdsTxt(f, l), price: r2(Number(l.cprice)) });
     const repeat = f.repeat && all.every(x => x.l.product === 'custom');
     // calendar blocks for one item; link is { sid } (monthly schedule) or { inv } (one-time item)
     const hold = (l, i, link) => { if (l.hold) l.holds.forEach((h, j) => S.blocks.push({ id: uid('b'), resources: sortRes(h.res), start: h.start, end: h.end, reason: l.cdesc.trim(), ...link,
-      ...(repeat ? { repeat: { days: [...h.days].sort((a, b) => a - b), from: f.first, until: '' }, except: checks[i][j].skip.map(x => x.d) } : { date: h.date }) })); };
+      ...(holdSpan(f, h).weekly ? { repeat: { days: [...h.days].sort((a, b) => a - b), from: holdSpan(f, h).from, until: holdSpan(f, h).until }, except: checks[i][j].skip.map(x => x.d) } : { date: h.date }) })); };
     let sched = null;
     if (repeat) {
       if (!f.first || f.first < TODAY()) return void (f.err = 'Pick today or a later day for the first invoice.');
@@ -2378,6 +2394,7 @@ app.addEventListener('click', e => {
   const act = a.dataset.act, f = ACT[act]; if (!f) return;
   if (act !== 'ask' && act !== 'unask' && !a.closest('.confirm-line')) UI.confirm = null;
   if (UI.view === 'owner' && !['unflash', 'ask', 'unask', 'togArr', 'setv', 'setArr', 'allDay'].includes(act)) UI.flash = '';
+  pressing = renderLater = false;  // the press is over; this click redraws the page itself
   const ret = f(a, e); render();
   if (ret && ret.then) { UI.busy = true; ret.then(() => {}, err => { console.error(err); UI.flash = friendly(err); }).finally(() => { UI.busy = false; render(); }); }
 });
