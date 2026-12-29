@@ -1333,7 +1333,51 @@ function duesList() {
 // An invoice holds one or more items (any mix of products) for one customer. Several items need the
 // stripe-api function that takes { items }; MULTI_INVOICE hides "+ Add another item" until it is deployed.
 const MULTI_INVOICE = true;
-const blankLine = (o = {}) => ({ product: 'res', rdate: TODAY(), rres: ['C1N', 'C1S'], rstart: 1080, rend: 1140, rtotal: '', date: TODAY(), player: '', cdesc: '', cdetail: '', cprice: '', ...o });
+/* Court time held by a custom item. Each hold becomes a calendar block: one date for a one-time
+   invoice; every week with no end date for a monthly one, until the owner presses Stop. */
+const blankHold = () => ({ days: [], date: TODAY(), start: 1020, end: 1080, res: ['C1N'] });
+const daysTxt = ds => [...ds].sort((a, b) => a - b).map(d => DAYS[d]).join(', ');
+const holdTxt = (h, weekly) => `${weekly ? daysTxt(h.days) : fmtD(h.date)} ${fmtTs(h.start)}–${fmtTs(h.end)}, ${resLabel(h.res)}`;
+const holdsTxt = (l, weekly) => l.hold ? l.holds.map(h => holdTxt(h, weekly)).join('; ') : '';
+const HOLD_WEEKS = 52;  // how far ahead a weekly hold is checked against the calendar
+// What is wrong with a hold (err), or the single dates it has to skip because they are already booked.
+function holdCheck(f, h, earlier) {
+  const weekly = f.repeat, from = weekly ? f.first : h.date, skip = [];
+  if (weekly && !h.days.length) return { err: 'Pick at least one day to hold.', skip };
+  if (!from) return { err: 'Pick a date.', skip };
+  if (!h.res.length) return { err: 'Pick at least one half court to hold.', skip };
+  if (h.end <= h.start) return { err: 'The end time must be after the start time.', skip };
+  if (earlier.some(o => (weekly ? o.days.some(d => h.days.includes(d)) : o.date === h.date) && o.start < h.end && h.start < o.end && o.res.some(r => h.res.includes(r))))
+    return { err: 'This overlaps another time on this invoice.', skip };
+  if (!weekly) { const c = from >= TODAY() && conflict(from, h.res, h.start, h.end); return { err: c ? `${fmtD(from)}: that time overlaps the ${describe(c)}.` : '', skip }; }
+  for (let i = 0; i < HOLD_WEEKS * 7; i++) {
+    const d = addDays(from, i); if (!h.days.includes(dow(d))) continue;
+    const cs = itemsOn(d).filter(x => x.start < h.end && h.start < x.end && x.resources.some(r => h.res.includes(r)));
+    const big = cs.find(x => x.kind === 'class' || (x.kind === 'block' && x.ref.repeat));
+    if (big) return { err: `${DAYS[dow(d)]}: that time overlaps the ${describe(big)}. Pick another court or time.`, skip };
+    if (cs.length) skip.push({ d, what: describe(cs[0]) });
+  }
+  return { err: '', skip };
+}
+// Checks of every hold on the invoice, by line then hold (null for lines that hold nothing).
+function holdChecks(f) {
+  const seen = [];
+  return f.lines.map(l => l.product === 'custom' && l.hold ? l.holds.map(h => { const c = holdCheck(f, h, seen); seen.push(h); return c; }) : null);
+}
+function holdHTML(f, l, i, checks) {
+  const P = `UI.si.lines.${i}`;
+  return `<div class="stack" style="gap:8px;border:1px solid var(--line);border-radius:8px;padding:10px 12px">
+    <label class="check"><input type="checkbox" ${bind(P + '.hold', true)} ${l.hold ? 'checked' : ''}> Hold court time on the calendar</label>
+    ${l.hold ? l.holds.map((h, j) => { const p = `${P}.holds.${j}`, c = checks[j]; return `<div class="stack" style="gap:6px;${j ? 'border-top:1px solid var(--line);padding-top:8px' : ''}">
+      ${f.repeat ? dayTog(p + '.days') : `<label class="field"><span>Date</span>${dateInp(p + '.date')}</label>`}
+      <div class="row">${timeSel(p + '.start', 0, 1410)} to ${timeSel(p + '.end', 30, 1440)}</div>${resTog(p + '.res')}
+      ${c.err ? `<div class="err">${esc(c.err)}</div>` : ''}${c.skip.length ? `<p class="small" style="margin:0"><b>Already booked, so not held:</b> ${c.skip.slice(0, 6).map(x => `${fmtD(x.d)} (${esc(x.what)})`).join('; ')}${c.skip.length > 6 ? `; and ${c.skip.length - 6} more` : ''}. All other weeks are held.</p>` : ''}
+      ${l.holds.length > 1 ? `<div><button type="button" class="btn sm" data-act="holdDel" data-i="${i}" data-j="${j}">Remove this time</button></div>` : ''}</div>`; }).join('')
+      + `<div><button type="button" class="btn sm" data-act="holdAdd" data-i="${i}">+ Add another ${f.repeat ? 'day or time' : 'date or time'}</button></div>
+      <p class="small muted" style="margin:0">${f.repeat ? 'Held every week from the first invoice date, with no end date, until you stop the monthly invoice.' : 'Held as soon as you send the invoice.'} Nobody else can book it.</p>` : ''}</div>`;
+}
+const heldBy = sid => S.blocks.filter(b => b.sid === sid);
+const blankLine = (o = {}) => ({ product: 'res', rdate: TODAY(), rres: ['C1N', 'C1S'], rstart: 1080, rend: 1140, rtotal: '', date: TODAY(), player: '', cdesc: '', cdetail: '', cprice: '', hold: true, holds: [blankHold()], ...o });
 const blankSi = () => ({ cust: '', name: '', email: '', phone: '', lines: [blankLine()], repeat: false, first: TODAY(), err: '', busy: false });
 // One court-rental line on an invoice: price suggested from the rates unless the owner typed one.
 function siRental(f, others = []) {
@@ -1366,7 +1410,7 @@ function siProducts() {
   for (const c of S.classes) if (c.status === 'active') out.push({ v: 'class:' + c.id, label: `Class: ${c.name} (${money(c.price)})` });
   return out;
 }
-function siLineHTML({ l, i, x, price }, many, prods, cu) {
+function siLineHTML({ l, i, x, price }, many, prods, cu, f, holds) {
   const P = `UI.si.lines.${i}`;
   let body = '';
   if (l.product === 'res') {
@@ -1380,9 +1424,10 @@ function siLineHTML({ l, i, x, price }, many, prods, cu) {
         : 'Filled in with the suggested price from your court rates. Change it if you agreed on a different price.'}</p>
       ${x.c ? `<div class="err">${fmtD(l.rdate)}: that time overlaps the ${esc(describe(x.c))}.</div>` : x.dup ? '<div class="err">This overlaps another court rental on this invoice.</div>' : ''}`;
   } else if (l.product === 'custom') {
-    body = `${txt(P + '.cdesc', 'Description', 'text', 'Private training')}${txt(P + '.cdetail', 'Details (optional: days, times, court)', 'text', 'Tuesdays 5–6 PM, half court')}
+    body = `${txt(P + '.cdesc', 'Description', 'text', 'Private training')}${txt(P + '.cdetail', 'Details (leave blank to list the held times)', 'text', holdsTxt(l, f.repeat) || 'Tuesdays 5–6 PM, half court')}
+      ${holdHTML(f, l, i, holds)}
       <label class="field"><span>Price $</span><input type="number" min="0" step="0.01" ${bind(P + '.cprice', true)} data-num value="${esc(l.cprice)}"></label>
-      <p class="small muted" style="margin:0">The customer sees this wording on the invoice and receipt. A custom item does not hold court time on the calendar.</p>`;
+      <p class="small muted" style="margin:0">The customer sees this wording on the invoice and receipt.</p>`;
   } else {
     if (l.product === 'drop') body += `<label class="field"><span>Day</span>${dateInp(P + '.date', false)}</label>`;
     if (l.product.startsWith('class:')) body += txt(P + '.player', "Player's name", 'text', cu ? cu.name : '');
@@ -1399,13 +1444,13 @@ function siRepeatHTML(f, all) {
   if (!all.length || !all.every(x => x.l.product === 'custom')) return '';
   return `<div class="card stack" style="padding:12px;gap:8px"><label class="check"><input type="checkbox" ${bind('UI.si.repeat', true)} ${f.repeat ? 'checked' : ''}> Repeat this invoice every month</label>
     ${f.repeat ? `<label class="field"><span>First invoice date</span>${dateInp('UI.si.first')}</label>
-    <p class="small muted" style="margin:0">A new invoice for the same items is emailed on this day every month until you stop it. The customer pays each one from its link; their card is not charged automatically.</p>` : ''}</div>`;
+    <p class="small muted" style="margin:0">A new invoice for the same items is emailed on this day every month, with no end date, until you stop it. The customer pays each one from its link; their card is not charged automatically.</p>` : ''}</div>`;
 }
 function monthlyHTML() {
   const ls = S.packages.filter(p => p.schedule === 'monthly' && p.status === 'active').sort((a, b) => a.next.localeCompare(b.next));
   if (!ls.length) return '';
   return `<h3>Monthly invoices</h3><div class="card tbl" style="padding:0"><table><tr><th>Customer</th><th>For</th><th class="num">Each month</th><th>Next invoice</th><th></th></tr>
-    ${ls.map(p => `<tr><td>${esc(p.name)}<br><span class="small muted">${esc(p.email)}</span></td><td>${p.items.map(x => `${esc([x.desc, x.detail].filter(Boolean).join(', '))} (${money(x.price)})`).join('<br>')}</td>
+    ${ls.map(p => `<tr><td>${esc(p.name)}<br><span class="small muted">${esc(p.email)}</span></td><td>${p.items.map(x => `${esc([x.desc, x.detail].filter(Boolean).join(', '))} (${money(x.price)})`).join('<br>')}<br><span class="small muted">${heldBy(p.id).length ? 'Court times held every week' : 'No court times held'}</span></td>
       <td class="num">${money(p.items.reduce((a, x) => a + x.price, 0))}</td><td>${fmtD(p.next, { month: 'short', day: 'numeric', year: 'numeric' })}</td><td>${askBtn('sm' + p.id, 'Stop', 'stopMonthly', `data-id="${p.id}"`, 'btn sm danger')}</td></tr>`).join('')}</table></div>`;
 }
 // Ask the payment function what it supports, once, so new options stay hidden until it is deployed.
@@ -1421,11 +1466,13 @@ function sendInvoiceHTML() {
   const users = [...S.users].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
   const cu = f.cust && S.users.find(u => u.id === f.cust);
   const all = siLines(f), many = all.length > 1;
+  if (f.repeat && !all.every(x => x.l.product === 'custom')) f.repeat = false;
+  const holds = holdChecks(f);
   return `<div class="card stack"><h3 style="margin:0">Send an invoice</h3>
     <p class="small muted" style="margin:0">Pick a customer and one or more items. They get the invoice by email from info@stacklabtomball.com with every item's details and a link to pay by card, then a receipt once they pay. It shows as paid here automatically.</p>
     <label class="field"><span>Customer</span><select ${bind('UI.si.cust')}><option value="">New customer (type their details below)</option>${users.map(u => `<option value="${esc(u.id)}"${f.cust === u.id ? ' selected' : ''}>${esc(u.name)} · ${esc(u.email)}</option>`).join('')}</select></label>
     ${cu ? '' : `<div class="fields">${txt('UI.si.name', 'Customer name')}${txt('UI.si.email', 'Email (the invoice goes here)', 'email')}${txt('UI.si.phone', 'Phone (optional)', 'tel')}</div>`}
-    ${all.map(a => siLineHTML(a, many, prods, cu)).join('')}
+    ${all.map(a => siLineHTML(a, many, prods, cu, f, holds[a.i])).join('')}
     <div class="row">${MULTI_INVOICE ? '<button class="btn" data-act="siAddLine">+ Add another item</button>' : ''}<span style="flex:1"></span><b>Invoice total: ${money(all.reduce((a, x) => a + (x.price || 0), 0))}</b></div>
     ${MULTI_INVOICE ? '<p class="small muted" style="margin:0">“Add another item” copies the last item (a court rental one week later); change the product, date, courts or time as needed. Everything goes on one invoice.</p>' : ''}
     ${siRepeatHTML(f, all)}
@@ -1615,7 +1662,7 @@ const ACT = {
   noop() {}, view(a) { UI.view = a.dataset.val; UI.panel = null; UI.confirm = null; },
   tab(a) { if (UI.view === 'customer') { UI.ctab = a.dataset.val; UI.flash = ''; } else { UI.otab = a.dataset.val; UI.panel = null; } UI.confirm = null; window.scrollTo(0, 0); },
   unflash() { UI.flash = ''; }, ask(a) { UI.confirm = a.dataset.key; }, unask() { UI.confirm = null; },
-  togArr(a) { const p = a.dataset.path, v = 'num' in a.dataset ? +a.dataset.val : a.dataset.val, arr = [...(getPath(p) || [])]; const i = arr.indexOf(v); i >= 0 ? arr.splice(i, 1) : arr.push(v); setPath(p, arr); if (p.startsWith('S.')) save(); },
+  togArr(a) { const p = a.dataset.path, v = 'num' in a.dataset ? +a.dataset.val : a.dataset.val, arr = [...(getPath(p) || [])]; const i = arr.indexOf(v); i >= 0 ? arr.splice(i, 1) : arr.push(v); setPath(p, arr); if (p.startsWith('UI.si.')) UI.si.err = ''; if (p.startsWith('S.')) save(); },
   setArr(a) { setPath(a.dataset.path, a.dataset.val.split(',')); },
   setv(a) { setPath(a.dataset.path, a.dataset.val); },
   // customer
@@ -1837,12 +1884,20 @@ const ACT = {
   siSuggested(a) { UI.si.lines[+a.dataset.val].rtotal = ''; },
   siAddLine() { const ls = UI.si.lines, last = ls[ls.length - 1];
     if (ls.length >= 20) return void (UI.si.err = 'One invoice can hold up to 20 items.');
-    ls.push(blankLine(last.product === 'res' ? { ...last, rres: [...last.rres], rdate: addDays(last.rdate, 7) } : { product: last.product, date: last.date, player: '' })); },
+    ls.push(blankLine(last.product === 'res' ? { ...last, holds: [blankHold()], rres: [...last.rres], rdate: addDays(last.rdate, 7) } : { product: last.product, date: last.date, player: '' })); },
   stopMonthly(a) {
     const p = find('packages', a.dataset.id); UI.confirm = null; if (!p || !isOwner()) return;
     p.status = 'cancelled';
-    return save().then(err => { if (!err) UI.flash = `Stopped the monthly invoice for ${p.name}. Invoices already sent are not cancelled.`; });
+    // keep the weekly times through the month already invoiced, then free them
+    const last = addDays(p.next, -1), held = heldBy(p.id).filter(b => b.repeat && (!b.repeat.until || b.repeat.until > last));
+    const kept = held.filter(b => b.repeat.from <= last);
+    S.blocks = S.blocks.filter(b => !held.includes(b) || kept.includes(b));
+    kept.forEach(b => { b.repeat = { ...b.repeat, until: last }; });
+    return save().then(err => { if (!err) UI.flash = `Stopped the monthly invoice for ${p.name}. Invoices already sent are not cancelled.`
+      + (kept.length ? ` The court times stay held through ${fmtD(last, { month: 'long', day: 'numeric' })}, the end of the month already invoiced, then open up.` : held.length ? ' The court times are open again.' : ''); });
   },
+  holdAdd(a) { const l = UI.si.lines[+a.dataset.i], h = l.holds[l.holds.length - 1]; l.holds.push({ ...blankHold(), date: h.date, start: h.start, end: h.end, res: [...h.res] }); },
+  holdDel(a) { UI.si.lines[+a.dataset.i].holds.splice(+a.dataset.j, 1); },
   siDelLine(a) { UI.si.lines.splice(+a.dataset.val, 1); },
   async sendInvoice() {
     const f = UI.si; f.err = '';
@@ -1856,7 +1911,7 @@ const ACT = {
     const all = siLines(f), many = all.length > 1;
     if (!all.length) return void (f.err = 'Add at least one item.');
     // check every item before saving anything
-    const seats = {};
+    const seats = {}, checks = holdChecks(f);
     for (const { l, i, x, cls } of all) {
       const n = many ? `Item ${i + 1}: ` : '';
       if (l.product === 'res') {
@@ -1869,6 +1924,8 @@ const ACT = {
       } else if (l.product === 'custom') {
         if (!(l.cdesc || '').trim()) return void (f.err = n + 'Enter a description.');
         if (!(Number(l.cprice) > 0)) return void (f.err = n + 'The price must be more than $0.');
+        const hc = (checks[i] || []).find(c => c.err);
+        if (hc) return void (f.err = n + hc.err);
       } else if (l.product === 'drop') {
         if (!l.date) return void (f.err = n + 'Pick the day for the day pass.');
       } else if (l.product.startsWith('class:')) {
@@ -1877,8 +1934,11 @@ const ACT = {
         if (enrolled(cls) + seats[cls.id] > cls.capacity) return void (f.err = n + `${cls.name} does not have enough open spots.`);
       }
     }
-    const custom = l => ({ desc: l.cdesc.trim(), detail: (l.cdetail || '').trim(), price: r2(Number(l.cprice)) });
+    const custom = l => ({ desc: l.cdesc.trim(), detail: (l.cdetail || '').trim() || holdsTxt(l, repeat), price: r2(Number(l.cprice)) });
     const repeat = f.repeat && all.every(x => x.l.product === 'custom');
+    // calendar blocks for one item; link is { sid } (monthly schedule) or { inv } (one-time item)
+    const hold = (l, i, link) => { if (l.hold) l.holds.forEach((h, j) => S.blocks.push({ id: uid('b'), resources: sortRes(h.res), start: h.start, end: h.end, reason: l.cdesc.trim(), ...link,
+      ...(repeat ? { repeat: { days: [...h.days].sort((a, b) => a - b), from: f.first, until: '' }, except: checks[i][j].skip.map(x => x.d) } : { date: h.date }) })); };
     let sched = null;
     if (repeat) {
       if (!f.first || f.first < TODAY()) return void (f.err = 'Pick today or a later day for the first invoice.');
@@ -1887,17 +1947,18 @@ const ACT = {
       sched = { id: uid('s'), userId, name, email, phone, custom: true, schedule: 'monthly', status: 'active', day: +f.first.slice(8), start: f.first,
         next: now ? addMonths(f.first, 1) : f.first, items: all.map(x => custom(x.l)), price: 0, due: 0, paid: 0, hours: 0, by: 'owner', at };
       S.packages.push(sched);
+      all.forEach(x => hold(x.l, x.i, { sid: sched.id }));
       if (!now) {
         f.busy = true; render();
         const err = await save();
         if (err) { f.busy = false; f.err = friendly(err); return; }
         UI.si = blankSi();
-        UI.flash = `Monthly invoice set up for ${name}: ${money(sched.items.reduce((a, x) => a + x.price, 0))}. The first one is emailed to ${email} on ${fmtD(sched.next, { month: 'long', day: 'numeric', year: 'numeric' })}.`;
+        UI.flash = `Monthly invoice set up for ${name}: ${money(sched.items.reduce((a, x) => a + x.price, 0))}. The first one is emailed to ${email} on ${fmtD(sched.next, { month: 'long', day: 'numeric', year: 'numeric' })}.` + (heldBy(sched.id).length ? ' The court times are held on the calendar every week from then on.' : '');
         return;
       }
     }
     const refs = [], whats = [];
-    for (const { l, x, cls } of all) {
+    for (const { l, i, x, cls } of all) {
       if (l.product === 'res') {
         const r = createReservation({ date: l.rdate, resources: l.rres, start: l.rstart, end: l.rend, customer: { name, email, phone },
           total: x.total, listTotal: x.q.total, lines: x.q.lines, method: 'unpaid', note: 'Invoiced by owner', by: 'owner' });
@@ -1906,6 +1967,7 @@ const ACT = {
       } else if (l.product === 'custom') {
         const c = custom(l), k = { id: uid('c'), userId, name, email, phone, custom: true, ...c, due: c.price, paid: 0, hours: 0, status: 'active', by: 'owner invoice', at, ...(sched ? { sid: sched.id } : {}) };
         S.packages.push(k); refs.push({ kind: 'pkg', id: k.id }); whats.push(c.desc);
+        if (!sched) hold(l, i, { inv: k.id });
       } else if (l.product === 'drop') {
         const d = { id: uid('d'), userId, name, email, phone, date: l.date, price: S.dropIn, due: S.dropIn, by: 'owner invoice', at };
         S.dropins.push(d); refs.push({ kind: 'drop', id: d.id }); whats.push(`day pass for ${fmtD(d.date)}`);
@@ -1931,7 +1993,8 @@ const ACT = {
       loadRemote().then(render, () => {});  // refresh the lists in the background; the invoice is already made
       UI.si = blankSi();
       UI.flash = `Invoice ${r.number || ''} for the ${what} created. ${email} gets it from info@stacklabtomball.com within about a minute, and a receipt once they pay. It will show as paid here when they pay.`
-        + (sched ? ` It repeats every month; the next one goes out ${fmtD(sched.next, { month: 'long', day: 'numeric', year: 'numeric' })}.` : '');
+        + (sched ? ` It repeats every month; the next one goes out ${fmtD(sched.next, { month: 'long', day: 'numeric', year: 'numeric' })}.` : '')
+        + (all.some(x => x.l.product === 'custom' && x.l.hold) ? ' The court times are held on the calendar.' : '');
     } catch (e) {
       UI.si = blankSi();  // the items are saved, so pressing the button again would bill them twice
       UI.si.err = `${e.message} The items were saved; send each with “Email invoice” under Waiting for payment.` + (sched ? ' The monthly repeat is on.' : '');
@@ -2117,7 +2180,7 @@ const ACT = {
     else if (k === 'reg') { x.status = 'cancelled'; x.due = 0; what = `class sign-up for ${x.name}`; }
     else if (k === 'mem') { x.owed = 0; if (x.status !== 'cancelled') { x.status = 'cancelled'; x.cancelledAt = TODAY(); } if (x.stripeSub && LIVE) stripeGo('cancelMembership', { id: x.id }).catch(() => {}); what = `membership for ${x.name}`; }
     else if (k === 'drop') { x.due = 0; x.status = 'cancelled'; what = `day pass for ${x.name}`; }
-    else if (k === 'pkg') { x.due = 0; x.status = 'cancelled'; what = x.custom ? `${x.desc} for ${x.name}` : `trainer package for ${x.name}`; }
+    else if (k === 'pkg') { x.due = 0; x.status = 'cancelled'; S.blocks = S.blocks.filter(b => b.inv !== x.id); what = x.custom ? `${x.desc} for ${x.name}` : `trainer package for ${x.name}`; }
     const err = await save();
     UI.flash = err ? friendly(err) : `Cancelled the ${what}.` + (voided && voided.voided ? ` Invoice ${voided.number || ''} was voided in Stripe, so it can no longer be paid${voided.count > 1 ? `; the other ${voided.count - 1} item(s) on it are still due and can be invoiced again` : ''}.` : '');
     render();
@@ -2332,6 +2395,7 @@ for (const ev of ['pointerup', 'pointercancel']) document.addEventListener(ev, (
 app.addEventListener('change', e => {
   const el = e.target; if (!el.dataset || !el.dataset.bind) return;
   setPath(el.dataset.bind, readVal(el)); if (el.dataset.bind.startsWith('S.')) save();
+  if (el.dataset.bind.startsWith('UI.si.')) UI.si.err = '';  // the old message may no longer apply
   if (el.dataset.bind === 'UI.cs.date' || el.dataset.bind === 'UI.cs.dur') UI.cs.start = null;
   if (el.dataset.bind === 'UI.oc.date') { UI.panel = null; UI.oc.sel = null; }
   if ('rr' in el.dataset || el.type === 'checkbox' || el.tagName === 'SELECT') { if (pressing) renderLater = true; else render(); }
