@@ -442,7 +442,10 @@ const appOf = u => S.apps.filter(a => a.userId === u.id && !a.type).sort((a, b) 
 const isTrainer = u => !!u && u.trainer === 'approved';
 const trainerAppOf = u => S.apps.filter(a => a.userId === u.id && a.type === 'trainer').sort((a, b) => b.at.localeCompare(a.at))[0] || null;
 const pkgPaid = p => p.status !== 'cancelled' && (p.paid || 0) >= (p.price || 0);
-const pkgsOf = u => S.packages.filter(p => p.userId === u.id || (p.email || '').toLowerCase() === u.email.toLowerCase());
+// Custom invoice items (custom: true) and monthly schedules share this table; they are never trainer hours.
+const ownPkg = u => p => p.userId === u.id || (p.email || '').toLowerCase() === u.email.toLowerCase();
+const pkgsOf = u => S.packages.filter(p => !p.custom && ownPkg(u)(p));
+const customOf = u => S.packages.filter(p => p.custom && !p.schedule && ownPkg(u)(p));
 const pkgUsedBy = u => S.reservations.filter(r => r.usePkg && r.status === 'confirmed' && (r.userId === u.id || r.customer.email.toLowerCase() === u.email.toLowerCase()));
 function trainerMinLeft(u) {
   const have = pkgsOf(u).filter(pkgPaid).reduce((a, p) => a + Math.round((p.hours || 0) * 60), 0);
@@ -954,6 +957,7 @@ function myDues(u) {
   for (const m of S.members) if (m.email.toLowerCase() === e && (m.owed || 0) > 0) out.push({ kind: 'mem', id: m.id, what: 'Gym-access membership', amt: m.owed });
   for (const d of S.dropins) if (d.email.toLowerCase() === e && (d.due || 0) > 0) out.push({ kind: 'drop', id: d.id, what: `Gym-access day pass, ${fmtD(d.date)}`, amt: d.due });
   for (const k of pkgsOf(u)) if (k.status !== 'cancelled' && (k.due || 0) > 0) out.push({ kind: 'pkg', id: k.id, what: `Trainer package (${k.hours} hours of half court)`, amt: k.due });
+  for (const k of customOf(u)) if (k.status !== 'cancelled' && (k.due || 0) > 0) out.push({ kind: 'pkg', id: k.id, what: [k.desc, k.detail].filter(Boolean).join(', '), amt: k.due });
   return out.map(x => ({ ...x, ref: payRef(x.kind, x.id) }));
 }
 function myTxns(u) {
@@ -962,7 +966,7 @@ function myTxns(u) {
   S.regs.forEach(g => g.email.toLowerCase() === e && mine.add('reg:' + g.id));
   S.members.forEach(m => m.email.toLowerCase() === e && mine.add('mem:' + m.id));
   S.dropins.forEach(d => d.email.toLowerCase() === e && mine.add('drop:' + d.id));
-  pkgsOf(u).forEach(k => mine.add('pkg:' + k.id));
+  [...pkgsOf(u), ...customOf(u)].forEach(k => mine.add('pkg:' + k.id));
   return S.txns.filter(t => t.ref && mine.has(t.ref.kind + ':' + t.ref.id)).sort((a, b) => b.at.localeCompare(a.at));
 }
 function custPay() {
@@ -994,7 +998,7 @@ function custPay() {
       : (m.owed || 0) > 0 ? '' : `<p style="margin:0">Pay automatically each month instead of at the desk. Your first card charge is on ${fmtD(m.nextBill)}.</p>
         <div><button class="btn" data-act="stripeMem" data-id="${m.id}">Turn on autopay</button></div>`).join('')}
       ${myMems.some(m => m.autopay) ? `<div><button class="btn" data-act="stripePortal">Update card, see receipts or cancel</button></div>` : ''}</div>`;
-  const TL = { rental: 'Court rental', class: 'Class', membership: 'Membership', dropin: 'Day pass', trainer: 'Trainer package', refund: 'Refund', adjustment: 'Adjustment' };
+  const TL = { rental: 'Court rental', class: 'Class', membership: 'Membership', dropin: 'Day pass', trainer: 'Trainer package', custom: 'Custom', refund: 'Refund', adjustment: 'Adjustment' };
   out += `<div class="card stack"><h3>Payment history</h3>${tx.length ? `<div class="tbl"><table><tr><th>Date</th><th>Description</th><th>Method</th><th class="num">Amount</th></tr>
     ${tx.map(t => `<tr><td class="small">${fmtD(t.at.slice(0, 10))}</td><td>${esc(t.desc)}</td><td class="small">${t.method === 'card' ? 'Card' : 'Front desk'}</td><td class="num" style="color:${t.amount < 0 ? 'var(--danger)' : 'inherit'}">${money(t.amount)}</td></tr>`).join('')}</table></div>
     <p class="small muted" style="margin:0">Need a receipt for your records? This list is your receipt; ask the front desk for a printed copy.</p>` : '<p class="muted" style="margin:0">No payments yet.</p>'}</div>`;
@@ -1320,7 +1324,7 @@ function duesList() {
   for (const g of S.regs) if (g.status === 'active' && (g.due || 0) > 0) { const c = S.classes.find(x => x.id === g.classId); out.push({ inv: g.invoice, kind: 'reg', id: g.id, who: g.name, what: c.name, amt: g.due }); }
   for (const m of S.members) if ((m.owed || 0) > 0) out.push({ inv: m.invoice, autopay: m.autopay, kind: 'mem', id: m.id, who: m.name, what: 'Gym-access membership' + (m.autopay ? ' (autopay)' : ''), amt: m.owed });
   for (const d of S.dropins) if ((d.due || 0) > 0) out.push({ inv: d.invoice, kind: 'drop', id: d.id, who: d.name, what: `Day pass ${fmtD(d.date)}`, amt: d.due });
-  for (const k of S.packages) if (k.status !== 'cancelled' && (k.due || 0) > 0) out.push({ inv: k.invoice, kind: 'pkg', id: k.id, who: k.name, what: `Trainer package (${k.hours} hours)`, amt: k.due });
+  for (const k of S.packages) if (k.status !== 'cancelled' && (k.due || 0) > 0) out.push({ inv: k.invoice, kind: 'pkg', id: k.id, who: k.name, what: k.custom ? [k.desc, k.detail].filter(Boolean).join(', ') : `Trainer package (${k.hours} hours)`, amt: k.due });
   return out;
 }
 /* Owner: pick a product + customer, email a Stripe invoice with a pay link. The item is
@@ -1329,8 +1333,8 @@ function duesList() {
 // An invoice holds one or more items (any mix of products) for one customer. Several items need the
 // stripe-api function that takes { items }; MULTI_INVOICE hides "+ Add another item" until it is deployed.
 const MULTI_INVOICE = true;
-const blankLine = (o = {}) => ({ product: 'res', rdate: TODAY(), rres: ['C1N', 'C1S'], rstart: 1080, rend: 1140, rtotal: '', date: TODAY(), player: '', ...o });
-const blankSi = () => ({ cust: '', name: '', email: '', phone: '', lines: [blankLine()], err: '', busy: false });
+const blankLine = (o = {}) => ({ product: 'res', rdate: TODAY(), rres: ['C1N', 'C1S'], rstart: 1080, rend: 1140, rtotal: '', date: TODAY(), player: '', cdesc: '', cdetail: '', cprice: '', ...o });
+const blankSi = () => ({ cust: '', name: '', email: '', phone: '', lines: [blankLine()], repeat: false, first: TODAY(), err: '', busy: false });
 // One court-rental line on an invoice: price suggested from the rates unless the owner typed one.
 function siRental(f, others = []) {
   const ok = f.rres.length && f.rend > f.rstart;
@@ -1345,6 +1349,7 @@ function siRental(f, others = []) {
 function siLines(f) {
   return f.lines.map((l, i) => {
     if (l.product === 'res') { const x = siRental(l, f.lines.slice(0, i).filter(o => o.product === 'res')); return { l, i, x, price: x.total }; }
+    if (l.product === 'custom') return { l, i, price: r2(Number(l.cprice) || 0) };
     if (l.product === 'drop') return { l, i, price: S.dropIn };
     if (l.product === 'mem') return { l, i, price: S.membership };
     if (l.product === 'pkg') return { l, i, price: S.trainerPkg };
@@ -1357,6 +1362,7 @@ function siProducts() {
     { v: 'drop', label: `Gym-access day pass (${money(S.dropIn)})` },
     { v: 'mem', label: `Gym-access membership, first month (${money(S.membership)})` },
     { v: 'pkg', label: `Trainer package, ${S.trainerHours} hours (${money(S.trainerPkg)})` }];
+  if (UI.feat && UI.feat.customInvoices) out.push({ v: 'custom', label: 'Custom item (your own description and price)' });
   for (const c of S.classes) if (c.status === 'active') out.push({ v: 'class:' + c.id, label: `Class: ${c.name} (${money(c.price)})` });
   return out;
 }
@@ -1373,6 +1379,10 @@ function siLineHTML({ l, i, x, price }, many, prods, cu) {
         ? `You changed the price. Suggested from your rates: ${money(x.q.total)}. <button class="linkbtn" data-act="siSuggested" data-val="${i}">Use ${money(x.q.total)}</button>`
         : 'Filled in with the suggested price from your court rates. Change it if you agreed on a different price.'}</p>
       ${x.c ? `<div class="err">${fmtD(l.rdate)}: that time overlaps the ${esc(describe(x.c))}.</div>` : x.dup ? '<div class="err">This overlaps another court rental on this invoice.</div>' : ''}`;
+  } else if (l.product === 'custom') {
+    body = `${txt(P + '.cdesc', 'Description', 'text', 'Private training')}${txt(P + '.cdetail', 'Details (optional: days, times, court)', 'text', 'Tuesdays 5–6 PM, half court')}
+      <label class="field"><span>Price $</span><input type="number" min="0" step="0.01" ${bind(P + '.cprice', true)} data-num value="${esc(l.cprice)}"></label>
+      <p class="small muted" style="margin:0">The customer sees this wording on the invoice and receipt. A custom item does not hold court time on the calendar.</p>`;
   } else {
     if (l.product === 'drop') body += `<label class="field"><span>Day</span>${dateInp(P + '.date', false)}</label>`;
     if (l.product.startsWith('class:')) body += txt(P + '.player', "Player's name", 'text', cu ? cu.name : '');
@@ -1384,7 +1394,28 @@ function siLineHTML({ l, i, x, price }, many, prods, cu) {
     <label class="field"><span>Product</span><select ${bind(P + '.product')}>${prods.map(p => `<option value="${esc(p.v)}"${l.product === p.v ? ' selected' : ''}>${esc(p.label)}</option>`).join('')}</select></label>
     ${body}</div>`;
 }
+// Repeat monthly: offered when every item is a custom item (the others have dates or seats of their own).
+function siRepeatHTML(f, all) {
+  if (!all.length || !all.every(x => x.l.product === 'custom')) return '';
+  return `<div class="card stack" style="padding:12px;gap:8px"><label class="check"><input type="checkbox" ${bind('UI.si.repeat', true)} ${f.repeat ? 'checked' : ''}> Repeat this invoice every month</label>
+    ${f.repeat ? `<label class="field"><span>First invoice date</span>${dateInp('UI.si.first')}</label>
+    <p class="small muted" style="margin:0">A new invoice for the same items is emailed on this day every month until you stop it. The customer pays each one from its link; their card is not charged automatically.</p>` : ''}</div>`;
+}
+function monthlyHTML() {
+  const ls = S.packages.filter(p => p.schedule === 'monthly' && p.status === 'active').sort((a, b) => a.next.localeCompare(b.next));
+  if (!ls.length) return '';
+  return `<h3>Monthly invoices</h3><div class="card tbl" style="padding:0"><table><tr><th>Customer</th><th>For</th><th class="num">Each month</th><th>Next invoice</th><th></th></tr>
+    ${ls.map(p => `<tr><td>${esc(p.name)}<br><span class="small muted">${esc(p.email)}</span></td><td>${p.items.map(x => `${esc([x.desc, x.detail].filter(Boolean).join(', '))} (${money(x.price)})`).join('<br>')}</td>
+      <td class="num">${money(p.items.reduce((a, x) => a + x.price, 0))}</td><td>${fmtD(p.next, { month: 'short', day: 'numeric', year: 'numeric' })}</td><td>${askBtn('sm' + p.id, 'Stop', 'stopMonthly', `data-id="${p.id}"`, 'btn sm danger')}</td></tr>`).join('')}</table></div>`;
+}
+// Ask the payment function what it supports, once, so new options stay hidden until it is deployed.
+function loadFeatures() {
+  if (UI.feat || !LIVE || !isOwner()) return;
+  UI.feat = {};
+  stripeGo('features').then(r => { UI.feat = r || {}; render(); }, () => {});
+}
 function sendInvoiceHTML() {
+  loadFeatures();
   const f = UI.si, prods = siProducts();
   for (const l of f.lines) if (!prods.some(p => p.v === l.product)) l.product = 'drop';
   const users = [...S.users].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
@@ -1397,8 +1428,9 @@ function sendInvoiceHTML() {
     ${all.map(a => siLineHTML(a, many, prods, cu)).join('')}
     <div class="row">${MULTI_INVOICE ? '<button class="btn" data-act="siAddLine">+ Add another item</button>' : ''}<span style="flex:1"></span><b>Invoice total: ${money(all.reduce((a, x) => a + (x.price || 0), 0))}</b></div>
     ${MULTI_INVOICE ? '<p class="small muted" style="margin:0">“Add another item” copies the last item (a court rental one week later); change the product, date, courts or time as needed. Everything goes on one invoice.</p>' : ''}
+    ${siRepeatHTML(f, all)}
     ${f.err ? `<div class="err">${esc(f.err)}</div>` : ''}
-    <div><button class="btn primary" data-act="sendInvoice"${f.busy ? ' disabled' : ''}>${f.busy ? 'Sending…' : 'Email invoice'}</button></div>
+    <div><button class="btn primary" data-act="sendInvoice"${f.busy ? ' disabled' : ''}>${f.busy ? 'Sending…' : f.repeat && f.first > TODAY() && all.every(x => x.l.product === 'custom') ? 'Start monthly invoice' : 'Email invoice'}</button></div>
     <p class="small muted" style="margin:0">Court rentals invoiced here are booked on the calendar right away, so the time is held while the customer pays.</p></div>`;
 }
 /* Owner payments: a "Details" dropdown on each payment and each item waiting for payment, with the
@@ -1432,6 +1464,8 @@ function itemDetail(kind, id) {
       ['Autopay', it.autopay ? 'On' : 'Off'], ['Status', it.status || '']);
   } else if (kind === 'drop') {
     rows.push(['Item', 'Gym-access day pass'], ['Day', fmtLong(it.date)], ['Bought', fmtAt(it.at)]);
+  } else if (kind === 'pkg' && it.custom) {
+    rows.push(['Item', it.desc], ['Details', it.detail], ['Price', money(it.price)], ['Created', fmtAt(it.at)], ['Repeats', it.sid ? 'Monthly' : ''], ['Status', it.status || '']);
   } else if (kind === 'pkg') {
     rows.push(['Item', `Trainer package, ${it.hours} hours`], ['Bought', fmtAt(it.at)], ['Status', it.status || '']);
   }
@@ -1473,13 +1507,13 @@ function ownerPayments() {
       + (detOpen('d:' + d.kind + d.id) ? `<tr class="det"><td colspan="4" style="background:var(--bg,#f6f7f9)">${dueDetailHTML(d)}</td></tr>` : '')).join('') || '<tr><td colspan="4" class="muted">Nothing due.</td></tr>'}</table></div>`;
   const sum = f => r2(S.txns.filter(x => !isTestTxn(x) && f(x)).reduce((a, x) => a + x.amount, 0));
   const list = [...S.txns].sort((a, b) => b.at.localeCompare(a.at));
-  const TL = { rental: 'Court rental', class: 'Class', membership: 'Membership', dropin: 'Day pass', trainer: 'Trainer package', refund: 'Refund', adjustment: 'Adjustment' };
+  const TL = { rental: 'Court rental', class: 'Class', membership: 'Membership', dropin: 'Day pass', trainer: 'Trainer package', custom: 'Custom', refund: 'Refund', adjustment: 'Adjustment' };
   return `<div class="stack"><h2>Payments</h2>
     <div class="grid2" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))"><div class="card stat"><span class="muted small">Today (net)</span><b>${money(sum(x => x.at.slice(0, 10) === t))}</b></div>
       <div class="card stat"><span class="muted small">This month (net)</span><b>${money(sum(x => x.at.slice(0, 7) === mo))}</b></div>
       <div class="card stat"><span class="muted small">Refunds this month</span><b>${money(-sum(x => x.amount < 0 && x.at.slice(0, 7) === mo))}</b></div>
       <div class="card stat"><span class="muted small">Due at desk</span><b>${money(dues.reduce((a, d) => a + d.amt, 0))}</b></div></div>
-    ${onlineReady() ? sendInvoiceHTML() : ''}${dueHTML}<h3>All payments</h3>
+    ${onlineReady() ? sendInvoiceHTML() : ''}${monthlyHTML()}${dueHTML}<h3>All payments</h3>
     <div class="card tbl" style="padding:0"><table><tr><th>When</th><th>Type</th><th>Description</th><th>Method</th><th class="num">Amount</th><th></th></tr>
     ${list.map(x => { const left = x.amount > 0 ? r2(x.amount - refundedOf(x)) : 0;
       return `<tr><td class="small">${new Date(x.at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</td><td>${TL[x.type] || x.type}</td><td>${isTestTxn(x) ? '<span class="pill warn">Test</span> ' : ''}${esc(x.desc)}</td><td class="small">${cardTxt(x)}</td>
@@ -1804,6 +1838,11 @@ const ACT = {
   siAddLine() { const ls = UI.si.lines, last = ls[ls.length - 1];
     if (ls.length >= 20) return void (UI.si.err = 'One invoice can hold up to 20 items.');
     ls.push(blankLine(last.product === 'res' ? { ...last, rres: [...last.rres], rdate: addDays(last.rdate, 7) } : { product: last.product, date: last.date, player: '' })); },
+  stopMonthly(a) {
+    const p = find('packages', a.dataset.id); UI.confirm = null; if (!p || !isOwner()) return;
+    p.status = 'cancelled';
+    return save().then(err => { if (!err) UI.flash = `Stopped the monthly invoice for ${p.name}. Invoices already sent are not cancelled.`; });
+  },
   siDelLine(a) { UI.si.lines.splice(+a.dataset.val, 1); },
   async sendInvoice() {
     const f = UI.si; f.err = '';
@@ -1827,12 +1866,34 @@ const ACT = {
         if (x.c) return void (f.err = `${n}${fmtD(l.rdate)} overlaps the ${describe(x.c)}.`);
         if (x.dup) return void (f.err = n + 'This overlaps another court rental on this invoice.');
         if (!(x.total > 0)) return void (f.err = n + 'The price must be more than $0.');
+      } else if (l.product === 'custom') {
+        if (!(l.cdesc || '').trim()) return void (f.err = n + 'Enter a description.');
+        if (!(Number(l.cprice) > 0)) return void (f.err = n + 'The price must be more than $0.');
       } else if (l.product === 'drop') {
         if (!l.date) return void (f.err = n + 'Pick the day for the day pass.');
       } else if (l.product.startsWith('class:')) {
         if (!cls || cls.status !== 'active') return void (f.err = n + 'That class is not open for sign-ups.');
         seats[cls.id] = (seats[cls.id] || 0) + 1;
         if (enrolled(cls) + seats[cls.id] > cls.capacity) return void (f.err = n + `${cls.name} does not have enough open spots.`);
+      }
+    }
+    const custom = l => ({ desc: l.cdesc.trim(), detail: (l.cdetail || '').trim(), price: r2(Number(l.cprice)) });
+    const repeat = f.repeat && all.every(x => x.l.product === 'custom');
+    let sched = null;
+    if (repeat) {
+      if (!f.first || f.first < TODAY()) return void (f.err = 'Pick today or a later day for the first invoice.');
+      if (all.length > 10) return void (f.err = 'A monthly invoice can hold up to 10 items.');
+      const now = f.first === TODAY();
+      sched = { id: uid('s'), userId, name, email, phone, custom: true, schedule: 'monthly', status: 'active', day: +f.first.slice(8), start: f.first,
+        next: now ? addMonths(f.first, 1) : f.first, items: all.map(x => custom(x.l)), price: 0, due: 0, paid: 0, hours: 0, by: 'owner', at };
+      S.packages.push(sched);
+      if (!now) {
+        f.busy = true; render();
+        const err = await save();
+        if (err) { f.busy = false; f.err = friendly(err); return; }
+        UI.si = blankSi();
+        UI.flash = `Monthly invoice set up for ${name}: ${money(sched.items.reduce((a, x) => a + x.price, 0))}. The first one is emailed to ${email} on ${fmtD(sched.next, { month: 'long', day: 'numeric', year: 'numeric' })}.`;
+        return;
       }
     }
     const refs = [], whats = [];
@@ -1842,6 +1903,9 @@ const ACT = {
           total: x.total, listTotal: x.q.total, lines: x.q.lines, method: 'unpaid', note: 'Invoiced by owner', by: 'owner' });
         r.userId = userId; refs.push({ kind: 'res', id: r.id });
         whats.push(`court rental ${r.code} (${resLabel(r.resources)}, ${fmtD(r.date)} ${fmtT(r.start)}–${fmtT(r.end)})`);
+      } else if (l.product === 'custom') {
+        const c = custom(l), k = { id: uid('c'), userId, name, email, phone, custom: true, ...c, due: c.price, paid: 0, hours: 0, status: 'active', by: 'owner invoice', at, ...(sched ? { sid: sched.id } : {}) };
+        S.packages.push(k); refs.push({ kind: 'pkg', id: k.id }); whats.push(c.desc);
       } else if (l.product === 'drop') {
         const d = { id: uid('d'), userId, name, email, phone, date: l.date, price: S.dropIn, due: S.dropIn, by: 'owner invoice', at };
         S.dropins.push(d); refs.push({ kind: 'drop', id: d.id }); whats.push(`day pass for ${fmtD(d.date)}`);
@@ -1866,10 +1930,11 @@ const ACT = {
       const r = await stripeGo('invoice', pr);
       loadRemote().then(render, () => {});  // refresh the lists in the background; the invoice is already made
       UI.si = blankSi();
-      UI.flash = `Invoice ${r.number || ''} for the ${what} created. ${email} gets it from info@stacklabtomball.com within about a minute, and a receipt once they pay. It will show as paid here when they pay.`;
+      UI.flash = `Invoice ${r.number || ''} for the ${what} created. ${email} gets it from info@stacklabtomball.com within about a minute, and a receipt once they pay. It will show as paid here when they pay.`
+        + (sched ? ` It repeats every month; the next one goes out ${fmtD(sched.next, { month: 'long', day: 'numeric', year: 'numeric' })}.` : '');
     } catch (e) {
-      f.busy = false;
-      f.err = `${e.message} The items were saved; you can resend each with “Email invoice” under Waiting for payment.`;
+      UI.si = blankSi();  // the items are saved, so pressing the button again would bill them twice
+      UI.si.err = `${e.message} The items were saved; send each with “Email invoice” under Waiting for payment.` + (sched ? ' The monthly repeat is on.' : '');
     }
   },
   changePw() {
@@ -2052,7 +2117,7 @@ const ACT = {
     else if (k === 'reg') { x.status = 'cancelled'; x.due = 0; what = `class sign-up for ${x.name}`; }
     else if (k === 'mem') { x.owed = 0; if (x.status !== 'cancelled') { x.status = 'cancelled'; x.cancelledAt = TODAY(); } if (x.stripeSub && LIVE) stripeGo('cancelMembership', { id: x.id }).catch(() => {}); what = `membership for ${x.name}`; }
     else if (k === 'drop') { x.due = 0; x.status = 'cancelled'; what = `day pass for ${x.name}`; }
-    else if (k === 'pkg') { x.due = 0; x.status = 'cancelled'; what = `trainer package for ${x.name}`; }
+    else if (k === 'pkg') { x.due = 0; x.status = 'cancelled'; what = x.custom ? `${x.desc} for ${x.name}` : `trainer package for ${x.name}`; }
     const err = await save();
     UI.flash = err ? friendly(err) : `Cancelled the ${what}.` + (voided && voided.voided ? ` Invoice ${voided.number || ''} was voided in Stripe, so it can no longer be paid${voided.count > 1 ? `; the other ${voided.count - 1} item(s) on it are still due and can be invoiced again` : ''}.` : '');
     render();
@@ -2062,7 +2127,8 @@ const ACT = {
     if (k === 'res') return ACT.markPaid({ dataset: { id } });
     if (k === 'reg') { const g = find('regs', id), c = find('classes', g.classId); charge('class', `${c.name}: ${g.name}`, g.due, 'cash', { kind: 'reg', id }); g.paid = r2((g.paid || 0) + g.due); UI.flash = `Recorded ${money(g.due)} from ${g.name}.`; g.due = 0; }
     if (k === 'mem') { const m = find('members', id); charge('membership', `Gym-access membership: ${m.name}`, m.owed, 'cash', { kind: 'mem', id }); UI.flash = `Recorded ${money(m.owed)} from ${m.name}.`; m.owed = 0; }
-    if (k === 'pkg') { const p = find('packages', id); charge('trainer', `Trainer package: ${p.name} (${p.hours} hours)`, p.due, 'cash', { kind: 'pkg', id }); p.paid = r2((p.paid || 0) + p.due); UI.flash = `Recorded ${money(p.due)} from ${p.name}. Their ${p.hours} hours are unlocked.`; p.due = 0; }
+    if (k === 'pkg' && find('packages', id).custom) { const p = find('packages', id); charge('custom', `${p.desc}: ${p.name}`, p.due, 'cash', { kind: 'pkg', id }); p.paid = r2((p.paid || 0) + p.due); UI.flash = `Recorded ${money(p.due)} from ${p.name}.`; p.due = 0; }
+    else if (k === 'pkg') { const p = find('packages', id); charge('trainer', `Trainer package: ${p.name} (${p.hours} hours)`, p.due, 'cash', { kind: 'pkg', id }); p.paid = r2((p.paid || 0) + p.due); UI.flash = `Recorded ${money(p.due)} from ${p.name}. Their ${p.hours} hours are unlocked.`; p.due = 0; }
     if (k === 'drop') { const d = find('dropins', id); charge('dropin', `Gym-access day pass: ${d.name} (${fmtD(d.date)})`, d.due, 'cash', { kind: 'drop', id }); UI.flash = `Recorded ${money(d.due)} from ${d.name}.`; d.due = 0; }
     save();
   },
@@ -2258,12 +2324,17 @@ function readVal(el) {
   return el.value;
 }
 app.addEventListener('input', e => { const el = e.target; if (!el.dataset || !el.dataset.bind || el.type === 'checkbox' || el.tagName === 'SELECT') return; setPath(el.dataset.bind, readVal(el)); if (el.dataset.bind.startsWith('S.')) saveSoon(); });
+// Leaving a field by pressing a button redraws the page. Wait for the press to finish first, or the
+// button is replaced under the pointer and the click is lost.
+let pressing = false, renderLater = false;
+document.addEventListener('pointerdown', e => { pressing = !!(e.target.closest && e.target.closest('[data-act]')); }, true);
+for (const ev of ['pointerup', 'pointercancel']) document.addEventListener(ev, () => setTimeout(() => { pressing = false; if (renderLater) { renderLater = false; render(); } }, 0), true);
 app.addEventListener('change', e => {
   const el = e.target; if (!el.dataset || !el.dataset.bind) return;
   setPath(el.dataset.bind, readVal(el)); if (el.dataset.bind.startsWith('S.')) save();
   if (el.dataset.bind === 'UI.cs.date' || el.dataset.bind === 'UI.cs.dur') UI.cs.start = null;
   if (el.dataset.bind === 'UI.oc.date') { UI.panel = null; UI.oc.sel = null; }
-  if ('rr' in el.dataset || el.type === 'checkbox' || el.tagName === 'SELECT') render();
+  if ('rr' in el.dataset || el.type === 'checkbox' || el.tagName === 'SELECT') { if (pressing) renderLater = true; else render(); }
 });
 
 if (LIVE) S = blankState(); else { load(); loadSession(); }

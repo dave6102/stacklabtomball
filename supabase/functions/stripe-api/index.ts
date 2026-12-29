@@ -7,6 +7,8 @@
 //   membership        { id }                   monthly subscription (Stripe Billing) for a membership
 //   portal            {}                       Stripe customer portal: card on file, receipts, cancel
 //   invoice           { kind, id } | { items }  owner only: email one Stripe invoice for one or more amounts due
+//   features          {}                       what this version supports (the site asks before showing options)
+//   runRecurring      { key }                  makes the monthly invoices that are due (called by the email job)
 //   cancelMembership  { id }                   owner only: stop autopay at the end of the paid month
 //   refund            { txn } | { kind, id }   send a card payment back through Stripe (owner; or a
 //                                              customer right after cancelling their own booking online)
@@ -89,7 +91,8 @@ async function loadItem(kind: string, id: string): Promise<Item> {
     email = d.email ?? ""; name = d.name ?? "";
   } else if (kind === "pkg") {
     amount = d.status === "cancelled" ? 0 : r2(d.due ?? 0);
-    label = join(`StackLab in-house trainer package: ${d.hours ?? 12} hours of half-court time`, d.name);
+    label = d.custom ? join(d.desc, d.detail).slice(0, 480)
+      : join(`StackLab in-house trainer package: ${d.hours ?? 12} hours of half-court time`, d.name);
     email = d.email ?? ""; name = d.name ?? "";
   } else {
     amount = r2(d.due ?? 0);
@@ -174,16 +177,96 @@ async function stripePaymentsFor(kind: string, id: string) {
     .sort((a: any, b: any) => String(a.at).localeCompare(String(b.at)));
 }
 
+// Makes one invoice for these items (all for one customer) and marks each item invoiced. `once` makes
+// it safe to retry: Stripe returns the first invoice instead of making a second one.
+async function createInvoice(items: Item[], once?: string) {
+  const key = (part: string) => (once ? { idempotencyKey: `${once}_${part}` } : undefined);
+  const email = items[0].email;
+  const meta = { items: encodeItems(items) };
+  if (meta.items.length > 500) throw new Oops("Too many items for one invoice. Split it into two.");
+  const customer = await customerFor(email, items[0].name, items[0].row.user_id ?? undefined);
+  const inv = await stripe.invoices.create({
+    customer, collection_method: "send_invoice", days_until_due: 7, metadata: meta, auto_advance: false,
+    description: `StackLab Tomball, 18618 FM 2920, Tomball TX. Questions? Contact us at ${CONTACT}.`,
+    footer: `Questions about this invoice? Email ${CONTACT}. StackLab Tomball, 18618 FM 2920, Tomball TX.`,
+    custom_fields: [{ name: "Questions", value: CONTACT }],
+  }, key("inv"));
+  for (const it of items) {
+    await stripe.invoiceItems.create({ customer, invoice: inv.id, amount: cents(it.amount), currency: "usd", description: it.label }, key(it.id));
+  }
+  // Finalize without Stripe emailing it: the customer gets one invoice email, the detailed
+  // one from info@stacklabtomball.com (gmail-agent stacklab_invoice_details.py), which links
+  // to this same hosted invoice page. auto_advance false keeps Stripe from sending it later.
+  const sent = await stripe.invoices.finalizeInvoice(inv.id!, { auto_advance: false }, key("fin"));
+  const at = new Date().toISOString();
+  // mark every item invoiced at once (they are separate rows)
+  await Promise.all(items.map((it) => admin.rpc("patch_item", { p_kind: it.kind, p_item_id: it.id,
+    p_patch: { invoice: { id: sent.id, number: sent.number, url: sent.hosted_invoice_url, amount: it.amount, at, status: "sent" } } })));
+  return sent;
+}
+
+// ---- monthly invoices ---------------------------------------------------------
+// A schedule is a packages row { schedule: 'monthly', status, next, day, items: [{desc, detail, price}] }.
+// When `next` arrives, that month's items are added and invoiced, then `next` moves on a month.
+const pad2 = (n: number) => String(n).padStart(2, "0");
+function nextMonth(iso: string, day: number) {
+  const [y, m] = iso.split("-").map(Number);
+  const y2 = m === 12 ? y + 1 : y, m2 = m === 12 ? 1 : m + 1;
+  return `${y2}-${pad2(m2)}-${pad2(Math.min(day, new Date(Date.UTC(y2, m2, 0)).getUTCDate()))}`;
+}
+
+async function runRecurring() {
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
+  const { data, error } = await admin.from("packages").select("id,user_id,data")
+    .eq("data->>schedule", "monthly").eq("data->>status", "active").lte("data->>next", today).limit(20);
+  if (error) throw error;
+  const made: string[] = [], failed: string[] = [];
+  for (const row of data ?? []) {
+    try {
+      const d = row.data, on = d.next as string;
+      const at = new Date().toLocaleString("sv-SE", { timeZone: "America/Chicago" }).replace(" ", "T");
+      const rows = d.items.map((x: any, i: number) => {
+        const id = `${row.id}_${on.replace(/-/g, "")}_${i}`;  // same id on a retry, so nothing is added twice
+        return { id, user_id: row.user_id, data: { id, userId: row.user_id, name: d.name, email: d.email, phone: d.phone ?? "",
+          custom: true, desc: x.desc, detail: x.detail ?? "", price: x.price, due: x.price, paid: 0, hours: 0,
+          status: "active", by: "monthly invoice", sid: row.id, at } };
+      });
+      const ins = await admin.from("packages").upsert(rows, { onConflict: "id", ignoreDuplicates: true });
+      if (ins.error) throw ins.error;
+      const items = (await Promise.all(rows.map((r: any) => loadItem("pkg", r.id)))).filter((i) => i.amount > 0);
+      if (items.some((i) => !i.row.data.invoice)) {
+        const inv = await createInvoice(items, `${row.id}_${on}`);
+        made.push(inv.number ?? inv.id!);
+      }
+      const { error: e2 } = await admin.rpc("patch_item", { p_kind: "pkg", p_item_id: row.id, p_patch: { next: nextMonth(on, Number(d.day)), last: on } });
+      if (e2) throw e2;
+    } catch (e) {
+      console.error("monthly invoice", row.id, e);
+      failed.push(row.id);
+    }
+  }
+  return { made, failed };
+}
+
 async function handle(req: Request) {
+  const body = await req.json().catch(() => ({}));
+  if (body.action === "runRecurring") {
+    // Called by the invoice email job, which has no login. The key is checked by the database.
+    const { error } = await admin.rpc("invoice_feed", { p_key: String(body.key ?? ""), p_from: "9999" });
+    if (error) throw new Oops("Not allowed.", 403);
+    return await runRecurring();
+  }
   const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
   const { data: auth } = await admin.auth.getUser(token);
   const user = auth?.user;
   if (!user) throw new Oops("Please log in again.", 401);
   const { data: own } = await admin.from("owners").select("user_id").eq("user_id", user.id).maybeSingle();
   const isOwner = !!own;
-  const body = await req.json().catch(() => ({}));
 
   switch (body.action) {
+    case "features":  // lets the site show an option only once this function supports it
+      return { customInvoices: true };
+
     case "checkout": {
       let items: Item[];
       if (Array.isArray(body.items) && body.items.length) {
@@ -256,26 +339,7 @@ async function handle(req: Request) {
       const email = items[0].email;
       if (!email) throw new Oops("This customer has no email address.");
       if (items.some((i) => i.email.toLowerCase() !== email.toLowerCase())) throw new Oops("All items on one invoice must be for the same customer email.");
-      const meta = { items: encodeItems(items) };
-      if (meta.items.length > 500) throw new Oops("Too many items for one invoice. Split it into two.");
-      const customer = await customerFor(email, items[0].name, items[0].row.user_id ?? undefined);
-      const inv = await stripe.invoices.create({
-        customer, collection_method: "send_invoice", days_until_due: 7, metadata: meta, auto_advance: false,
-        description: `StackLab Tomball, 18618 FM 2920, Tomball TX. Questions? Contact us at ${CONTACT}.`,
-        footer: `Questions about this invoice? Email ${CONTACT}. StackLab Tomball, 18618 FM 2920, Tomball TX.`,
-        custom_fields: [{ name: "Questions", value: CONTACT }],
-      });
-      for (const it of items) {
-        await stripe.invoiceItems.create({ customer, invoice: inv.id, amount: cents(it.amount), currency: "usd", description: it.label });
-      }
-      // Finalize without Stripe emailing it: the customer gets one invoice email, the detailed
-      // one from info@stacklabtomball.com (gmail-agent stacklab_invoice_details.py), which links
-      // to this same hosted invoice page. auto_advance false keeps Stripe from sending it later.
-      const sent = await stripe.invoices.finalizeInvoice(inv.id!, { auto_advance: false });
-      const at = new Date().toISOString();
-      // mark every item invoiced at once (they are separate rows)
-      await Promise.all(items.map((it) => admin.rpc("patch_item", { p_kind: it.kind, p_item_id: it.id,
-        p_patch: { invoice: { id: sent.id, number: sent.number, url: sent.hosted_invoice_url, amount: it.amount, at, status: "sent" } } })));
+      const sent = await createInvoice(items);
       return { url: sent.hosted_invoice_url, number: sent.number, count: items.length };
     }
 

@@ -25,10 +25,19 @@ function parseItems(s?: string | null) {
   });
 }
 
-async function apply(txnId: string, kind: string, id: string, amount: number, desc: string, ref: Record<string, unknown>, patch = {}) {
+// What the payment was for. Custom invoice items use the owner's own description.
+async function wording(kind: string, id: string) {
+  if (kind === "pkg") {
+    const { data } = await admin.from("packages").select("data").eq("id", id).maybeSingle();
+    if (data?.data?.custom) return { type: "custom", label: String(data.data.desc || "Custom item") };
+  }
+  return { type: TYPE[kind] ?? kind, label: LABEL[kind] ?? "Payment" };
+}
+
+async function apply(txnId: string, kind: string, id: string, amount: number, desc: string, ref: Record<string, unknown>, patch = {}, type = TYPE[kind] ?? kind) {
   const { data, error } = await admin.rpc("apply_stripe_payment", {
     p_txn_id: txnId, p_kind: kind, p_item_id: id, p_amount: amount,
-    p_type: TYPE[kind] ?? kind, p_desc: desc, p_stripe: ref, p_patch: patch,
+    p_type: type, p_desc: desc, p_stripe: ref, p_patch: patch,
   });
   if (error) throw error;
   console.log(data ? "recorded" : "already recorded", txnId, kind, id, amount);
@@ -79,8 +88,9 @@ async function handle(event: Stripe.Event) {
         const items = parseItems(s.metadata?.items);
         const card = await cardOf({ payment_intent: s.payment_intent });
         for (const [i, it] of items.entries()) {
-          await apply(`stripe_${s.id}_${i}`, it.kind, it.id, it.amount, `${LABEL[it.kind] ?? "Payment"} (paid online)`,
-            { session: s.id, payment_intent: s.payment_intent, ...live, ...card });
+          const w = await wording(it.kind, it.id);
+          await apply(`stripe_${s.id}_${i}`, it.kind, it.id, it.amount, `${w.label} (paid online)`,
+            { session: s.id, payment_intent: s.payment_intent, ...live, ...card }, {}, w.type);
         }
       } else if (s.mode === "subscription" && s.metadata?.member_id) {
         await admin.rpc("patch_item", {
@@ -108,8 +118,9 @@ async function handle(event: Stripe.Event) {
       }
       const items = parseItems(inv.metadata?.items);
       for (const [i, it] of items.entries()) {
-        await apply(`stripe_${inv.id}_${i}`, it.kind, it.id, it.amount, `${LABEL[it.kind] ?? "Payment"} (invoice ${inv.number ?? ""})`.trim(), ref,
-          { invoice: { id: inv.id, number: inv.number, url: inv.hosted_invoice_url, amount: it.amount, status: "paid", at: new Date().toISOString() } });
+        const w = await wording(it.kind, it.id);
+        await apply(`stripe_${inv.id}_${i}`, it.kind, it.id, it.amount, `${w.label} (invoice ${inv.number ?? ""})`.trim(), ref,
+          { invoice: { id: inv.id, number: inv.number, url: inv.hosted_invoice_url, amount: it.amount, status: "paid", at: new Date().toISOString() } }, w.type);
       }
       return;
     }
