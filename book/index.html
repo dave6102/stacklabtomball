@@ -135,6 +135,9 @@ dl.kv dt { color: var(--muted); font-size: 13px } dl.kv dd { margin: 0; font-wei
 .cal.pub .cell.closed:hover { background: repeating-linear-gradient(135deg, var(--closed) 0 6px, var(--surface) 6px 12px) }
 .cal .item { margin: 1px 2px; border-radius: 5px; border: 0; text-align: left; padding: 2px 6px; overflow: hidden; font-size: 12px; line-height: 1.25; z-index: 2; display: flex; flex-direction: column; min-width: 0 }
 .cal .item b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.cal .item.tall b { white-space: normal; overflow-wrap: anywhere; flex: 0 1 auto }
+.cal .item .who2 { opacity: 1; font-weight: 600 }
+.cal button.item { cursor: pointer }
 .cal .item span { opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .k-res { background: var(--res); color: var(--res-ink); border-left: 4px solid var(--res-ink) !important }
 .k-class { background: var(--cls); color: var(--cls-ink); border-left: 4px solid var(--cls-ink) !important }
@@ -904,14 +907,31 @@ function custClasses() {
       <dt>Spots</dt><dd>${left > 0 ? `${left} of ${c.capacity} left` : '<span class="pill bad">Full</span>'}</dd></dl>
       <div><button class="btn primary" data-act="coClass" data-id="${c.id}" ${left > 0 ? '' : 'disabled'}>Sign up</button></div></div>`; }).join('')}</div></section>`;
 }
-// Read-only day view of all four half courts. Shows only booked/free, never who booked.
+/* Owners only: who is behind each calendar entry. Customers' browsers never receive these names. */
+function whoFor(it) {
+  if (it.kind === 'res') { const c = it.ref.customer; return [{ name: c.name, email: c.email, phone: c.phone, due: it.ref.paid < it.ref.total }]; }
+  if (it.kind === 'class') return S.regs.filter(g => g.classId === it.id && g.status === 'active').map(g => ({ name: g.name, email: g.email, phone: g.phone, due: (g.due || 0) > 0 }));
+  const p = S.packages.find(x => x.id === (it.ref.sid || it.ref.inv));   // time held by a custom invoice
+  return p ? [{ name: p.name, email: p.email, phone: p.phone, due: (p.due || 0) > 0 }] : [];
+}
+const blockWho = it => it.kind === 'block' ? whoFor(it).map(w => w.name).join(', ') : '';
+function whoList(date) {
+  const its = itemsOn(date).sort((a, b) => a.start - b.start || a.end - b.end), dp = S.dropins.filter(d => d.date === date && d.status !== 'cancelled');
+  const person = w => `<div><b>${esc(w.name || 'No name')}</b>${w.due ? ' <span class="pill warn">unpaid</span>' : ''}<br><span class="small muted">${esc([w.phone, w.email].filter(Boolean).join(' · '))}</span></div>`;
+  const row = it => { const ws = whoFor(it), title = it.kind === 'res' ? 'Court rental' : it.label;
+    return `<tr><td style="white-space:nowrap">${fmtT(it.start)}–<br>${fmtT(it.end)}</td><td><button class="linkbtn" style="text-align:left" data-act="seeItem" data-kind="${it.kind}" data-id="${it.id}" data-date="${date}">${esc(title)}</button><br><span class="small muted">${resLabel(it.resources)}${it.kind === 'class' ? ` · ${ws.length} of ${it.ref.capacity} signed up` : ''}</span></td>
+      <td><div class="stack" style="gap:6px">${ws.map(person).join('') || `<span class="muted">${it.kind === 'class' ? 'Nobody signed up yet' : 'No customer attached'}</span>`}</div></td></tr>`; };
+  return `<div class="stack" id="wholist" style="gap:8px"><h3>Who's coming ${date === TODAY() ? 'today' : fmtD(date, { weekday: 'long', month: 'short', day: 'numeric' })}</h3>
+    ${its.length || dp.length ? `<div class="card tbl" style="padding:0"><table><tr><th>Time</th><th>What</th><th>Who</th></tr>${its.map(row).join('')}${dp.length ? `<tr><td>Any time</td><td>Gym-access day pass</td><td><div class="stack" style="gap:6px">${dp.map(d => person({ ...d, due: (d.due || 0) > 0 })).join('')}</div></td></tr>` : ''}</table></div>` : '<p class="muted" style="margin:0">Nothing is scheduled this day.</p>'}</div>`;
+}
+// Day view of all four half courts. Customers see only booked/free, never who booked; a logged-in owner sees names.
 function custAvail() {
   const t = TODAY(); if (!UI.av.date || UI.av.date < t) UI.av.date = t;
-  const date = UI.av.date, h = hoursOf(date), days = Array.from({ length: 14 }, (_, i) => addDays(t, i));
+  const own = isOwner(), date = UI.av.date, h = hoursOf(date), days = Array.from({ length: 14 }, (_, i) => addDays(t, i));
   const nav = `<div class="calbar"><div class="row"><button class="btn sm" data-act="avDate" data-val="${addDays(date, -1)}" ${date <= t ? 'disabled' : ''} aria-label="Previous day">‹</button><span class="date">${fmtD(date, { weekday: 'long', month: 'short', day: 'numeric' })}</span><button class="btn sm" data-act="avDate" data-val="${addDays(date, 1)}" aria-label="Next day">›</button>${dateInp('UI.av.date')}</div></div>
     <div class="dates">${days.map(d => `<button data-act="avDate" data-val="${d}" ${pressed(d === date)}>${fmtD(d, { weekday: 'short' })}<b>${parse(d).getDate()}</b>${fmtD(d, { month: 'short' })}</button>`).join('')}</div>`;
   const cta = `<div class="row"><button class="btn primary" data-act="tab" data-val="book">Rent a court</button><button class="btn" data-act="tab" data-val="opengym">Gym access for private training</button></div>`;
-  if (!h) return `<section class="stack"><h2>Gym availability</h2>${nav}<p class="muted">The gym is closed on ${fmtD(date, { weekday: 'long' })}s.</p>${cta}</section>`;
+  if (!h) return `<section class="stack"><h2>Gym availability</h2>${nav}<p class="muted">The gym is closed on ${fmtD(date, { weekday: 'long' })}s.</p>${own ? whoList(date) : ''}${cta}</section>`;
   const a = h[0] - h[0] % 30, n = Math.ceil((h[1] - a) / 30), nowM = date === t ? nowMin() : -1;
   let g = '';
   for (let r = 0; r < n; r++) { const m = a + r * 30, gone = m + 30 <= nowM;
@@ -919,15 +939,18 @@ function custAvail() {
     for (let c = 0; c < 4; c++) g += `<div class="cell${gone || m < h[0] ? ' closed' : ''}${m % 60 ? '' : ' hr'}${c === 1 ? ' div' : ''}" style="grid-row:${r + 1};grid-column:${c + 2}"></div>`; }
   for (const it of itemsOn(date)) {
     const rs = Math.max(0, (it.start - a) / 30), re = Math.min(n, (it.end - a) / 30); if (re <= rs) continue;
-    const label = it.kind === 'class' ? it.label : it.kind === 'res' ? 'Booked' : 'Unavailable';
-    for (const [x, y] of runs(it.resources)) g += `<div class="item k-${it.kind}" style="grid-row:${Math.floor(rs) + 1}/${Math.ceil(re) + 1};grid-column:${x + 2}/${y + 3}"><b>${esc(label)}</b><span>${fmtTs(it.start)}–${fmtTs(it.end)}</span></div>`;
+    const label = own || it.kind === 'class' ? it.label : it.kind === 'res' ? 'Booked' : 'Unavailable', w2 = own ? blockWho(it) : '';
+    const tag = own ? `button data-act="seeItem" data-kind="${it.kind}" data-id="${it.id}" data-date="${date}"` : 'div';
+    for (const [x, y] of runs(it.resources)) g += `<${tag} class="item k-${it.kind}${own && re - rs > 2 ? ' tall' : ''}" style="grid-row:${Math.floor(rs) + 1}/${Math.ceil(re) + 1};grid-column:${x + 2}/${y + 3}"><b>${esc(label)}</b>${w2 ? `<span class="who2">${esc(w2)}</span>` : ''}<span>${fmtTs(it.start)}–${fmtTs(it.end)}</span></${own ? 'button' : 'div'}>`;
   }
   return `<section class="stack"><h2>Gym availability</h2>
     <p class="muted" style="margin:0">Open ${fmtT(h[0])} – ${fmtT(h[1])}. White space is free. Each court has a north and a south half.</p>
+    ${own ? '<div class="notice">You are logged in as an owner, so you can see names. Customers see only "Booked" or "Unavailable". Tap an entry to open it.</div>' : ''}
     ${nav}
     <div class="legend"><span><i style="background:var(--surface);border:1px solid var(--line)"></i>Free</span><span><i style="background:var(--res)"></i>Booked</span><span><i style="background:var(--cls)"></i>Class</span><span><i style="background:var(--blk)"></i>Unavailable</span></div>
     <div class="card" style="padding:0;overflow:hidden"><div class="calhead"><div></div>${RES.map(r => `<div>${r.name}</div>`).join('')}</div>
       <div class="cal pub" id="pcal" style="grid-template-rows:repeat(${n}, 26px)">${g}</div></div>
+    ${own ? whoList(date) : ''}
     ${cta}</section>`;
 }
 function custOpenGym() {
@@ -1078,8 +1101,8 @@ function ownerCalendar() {
       g += `<button class="cell${closed ? ' closed' : ''}${m % 60 ? '' : ' hr'}${c === 1 ? ' div' : ''}" style="grid-row:${r + 1};grid-column:${c + 2}" data-r="${r}" data-c="${c}" aria-label="${RES[c].name}, ${fmtT(m)}${closed ? ' (outside open hours)' : ''}"></button>`; } }
   for (const it of items) {
     const rs = Math.max(0, (it.start - G0) / 30), re = Math.min(NR, (it.end - G0) / 30); if (re <= rs) continue;
-    const extra = it.kind === 'res' && it.ref.paid < it.ref.total ? ' · unpaid' : it.kind === 'class' ? ` · ${enrolled(it.ref)}/${it.ref.capacity}` : it.kind === 'block' && it.ref.repeat ? ' · weekly' : '';
-    for (const [a, b] of runs(it.resources)) g += `<button class="item k-${it.kind}" data-act="openItem" data-kind="${it.kind}" data-id="${it.id}" style="grid-row:${rs + 1}/${re + 1};grid-column:${a + 2}/${b + 3}"><b>${esc(it.label)}</b><span>${fmtTs(it.start)}–${fmtTs(it.end)}${extra}</span></button>`;
+    const extra = it.kind === 'res' && it.ref.paid < it.ref.total ? ' · unpaid' : it.kind === 'class' ? ` · ${enrolled(it.ref)}/${it.ref.capacity}` : it.kind === 'block' && it.ref.repeat ? ' · weekly' : '', w2 = blockWho(it);
+    for (const [a, b] of runs(it.resources)) g += `<button class="item k-${it.kind}${re - rs > 2 ? ' tall' : ''}" data-act="openItem" data-kind="${it.kind}" data-id="${it.id}" style="grid-row:${rs + 1}/${re + 1};grid-column:${a + 2}/${b + 3}"><b>${esc(it.label)}</b>${w2 ? `<span class="who2">${esc(w2)}</span>` : ''}<span>${fmtTs(it.start)}–${fmtTs(it.end)}${extra}</span></button>`;
   }
   const p = UI.panel; g += `<span id="selwrap" style="display:contents">${p && p.type === 'sel' ? selBoxes(p.draft) : ''}</span>`;
   const wk0 = addDays(date, -dow(date));
@@ -1093,7 +1116,8 @@ function ownerCalendar() {
     <p class="small muted" style="margin:0">Tap a free cell, then tap a second cell to stretch the selection across times and courts (or drag with a mouse). Tap any booking, class or block to change it.</p>
     <div class="legend"><span><i style="background:var(--res)"></i>Rental</span><span><i style="background:var(--cls)"></i>Class</span><span><i style="background:var(--blk)"></i>Blocked</span><span><i style="background:var(--closed);border:1px solid var(--line)"></i>Outside open hours${h ? ` (open ${fmtT(h[0])}–${fmtT(h[1])})` : ' (closed today)'}</span></div>
     <div class="card" style="padding:0;overflow:hidden"><div class="calhead"><div></div>${RES.map(r => `<div>${r.name}</div>`).join('')}</div>
-      <div class="cal" id="cal">${g}</div></div></div>`;
+      <div class="cal" id="cal">${g}</div></div>
+    ${whoList(date)}</div>`;
 }
 /* Owner: change when a block applies (its date, or a weekly series' start date, end date and days). */
 function blkPanel(p) {
@@ -1119,12 +1143,13 @@ function itemPanel(p) {
       ${r.note ? `<dt>Note</dt><dd>${esc(r.note)}</dd>` : ''}</dl>
       ${linesHTML(r.lines, r.listTotal)}
       <div class="row"><button class="btn primary" data-act="editRes" data-id="${r.id}">Edit or reschedule</button>${bal > 0 ? `<button class="btn" data-act="markPaid" data-id="${r.id}">Record ${money(bal)} paid (cash)</button>` : ''}<button class="btn danger" data-act="cancelRes" data-id="${r.id}">Cancel booking</button></div>`; }
+  const people = whoFor(it).map(w => `<b>${esc(w.name)}</b>${w.due ? ' <span class="pill warn">unpaid</span>' : ''}<br><span class="small muted">${esc([w.phone, w.email].filter(Boolean).join(' · '))}</span>`);
   if (p.kind === 'block') { const b = it.ref;
-    return head('Blocked time') + `<dl class="kv"><dt>Reason</dt><dd>${esc(b.reason || '—')}</dd><dt>Space</dt><dd>${resLabel(b.resources)}</dd><dt>Time</dt><dd>${fmtT(b.start)}–${fmtT(b.end)}</dd>
+    return head('Blocked time') + `<dl class="kv">${people.length ? `<dt>Customer</dt><dd>${people.join('')}</dd>` : ''}<dt>Reason</dt><dd>${esc(b.reason || '—')}</dd><dt>Space</dt><dd>${resLabel(b.resources)}</dd><dt>Time</dt><dd>${fmtT(b.start)}–${fmtT(b.end)}</dd>
       <dt>Repeats</dt><dd>${b.repeat ? `Every ${b.repeat.days.map(d => DAYS[d]).join(', ')} from ${fmtD(b.repeat.from)}${b.repeat.until ? ' to ' + fmtD(b.repeat.until) : ', no end date'}` : 'No (this date only)'}</dd></dl>
       <div class="row"><button class="btn" data-act="editBlock" data-id="${b.id}">Edit dates</button>${b.repeat ? `<button class="btn primary" data-act="unblockOne" data-id="${b.id}">Unblock ${fmtD(p.date)} only</button>${askBtn('series' + b.id, 'Delete whole series', 'unblockAll', `data-id="${b.id}"`)}` : `<button class="btn primary" data-act="unblockAll" data-id="${b.id}">Unblock</button>`}</div>`; }
   const c = it.ref;
-  return head('Class session') + `<dl class="kv"><dt>Class</dt><dd>${esc(c.name)}</dd><dt>Schedule</dt><dd>${classSchedule(c)}</dd><dt>Space</dt><dd>${resLabel(c.resources)}</dd><dt>Enrolled</dt><dd>${enrolled(c)} of ${c.capacity}</dd></dl>
+  return head('Class session') + `<dl class="kv"><dt>Class</dt><dd>${esc(c.name)}</dd><dt>Schedule</dt><dd>${classSchedule(c)}</dd><dt>Space</dt><dd>${resLabel(c.resources)}</dd><dt>Enrolled</dt><dd>${enrolled(c)} of ${c.capacity}</dd>${people.length ? `<dt>Who</dt><dd>${people.join('<br>')}</dd>` : ''}</dl>
     <div class="row"><button class="btn" data-act="goClass" data-id="${c.id}">Open class & roster</button>${askBtn('sess' + c.id, `Cancel ${fmtD(p.date)} session`, 'cancelSession', `data-id="${c.id}"`)}</div>
     <p class="small muted">Cancelling one session frees the court for that day and emails everyone registered.</p>`;
 }
@@ -2215,6 +2240,7 @@ const ACT = {
   avDate(a) { UI.av.date = a.dataset.val; },
   odate(a) { UI.oc.date = a.dataset.val; UI.panel = null; UI.oc.sel = null; },
   openItem(a) { openItem(a.dataset.kind, a.dataset.id, UI.oc.date); UI.confirm = null; },
+  seeItem(a) { UI.view = 'owner'; UI.otab = 'calendar'; UI.oc.date = a.dataset.date; openItem(a.dataset.kind, a.dataset.id, a.dataset.date); UI.confirm = null; window.scrollTo(0, 0); },
   closePanel() { UI.panel = null; UI.oc.sel = null; UI.confirm = null; },
   allDay() { const d = UI.panel.draft, h = hoursOf(d.date); d.start = h ? h[0] : G0; d.end = h ? h[1] : G1; },
   blockDay() { const h = hoursOf(UI.oc.date); UI.panel = { type: 'sel', draft: { date: UI.oc.date, resources: [...ALL], start: h ? h[0] : G0, end: h ? h[1] : G1, reason: '', repeat: false, days: [dow(UI.oc.date)], until: '', err: '' } }; },
